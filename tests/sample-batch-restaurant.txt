@@ -1,0 +1,6 @@
+GRAND CENTRAL KITCHEN
+123 Main St
+02/11/2026
+Subtotal 38.00
+Tax 3.42
+Total $41.42

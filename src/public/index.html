@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#a56b38" />
+    <title>Acorn Ledger</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="splash" id="splash">
+      <div class="squirrel-wrap">
+        <div class="speech">hello</div>
+        <div class="squirrel-sprite splash-sprite" aria-hidden="true"></div>
+      </div>
+      <p>Preparing your receipt studio…</p>
+    </div>
+
+    <div class="app-shell hidden" id="appShell">
+      <header class="hero-card">
+        <div class="hero-copy-block">
+          <p class="eyebrow">ARTIST EXPENSE INPUT</p>
+          <h1>Acorn Ledger</h1>
+          <p class="hero-copy">Snap receipts. Parse faster. Clean up later.</p>
+        </div>
+        <div class="spinner-block">
+          <div class="acorn-spinner" aria-label="loading icon"></div>
+        </div>
+      </header>
+
+      <main class="stack">
+        <section class="card upload-card">
+          <div class="section-head">
+            <div>
+              <p class="section-label">Batch input</p>
+              <h2>Upload receipts</h2>
+            </div>
+            <button class="secondary-btn" id="parseFilesBtn">Read receipts</button>
+          </div>
+          <label class="upload-zone">
+            <input type="file" id="receiptFiles" multiple accept="image/*,.txt,.jpeg,.jpg,.png,.webp" />
+            <span>Choose receipt images</span>
+            <small>We'll read receipt images automatically.</small>
+          </label>
+          <div class="upload-selection" id="uploadSelection" aria-live="polite">
+            <div class="upload-selection-head">
+              <div class="upload-selection-meta">
+                <span class="upload-count-badge" id="uploadCountBadge">No files selected</span>
+                <span class="upload-selection-copy" id="uploadSelectionCopy">Selected receipts will appear here.</span>
+              </div>
+              <button class="upload-clear-btn hidden" id="clearAllUploadsBtn" type="button">Clear all</button>
+            </div>
+            <div class="upload-file-list" id="uploadFileList"></div>
+          </div>
+        </section>
+
+        <section class="card preview-card">
+          <div class="section-head">
+            <div>
+              <p class="section-label">Review</p>
+              <h2>Receipts</h2>
+            </div>
+            <div class="actions">
+              <button class="secondary-btn" id="exportBtn">Export Excel</button>
+              <button class="primary-btn" id="driveBtn">Google Drive</button>
+            </div>
+          </div>
+
+          <div class="receipt-list" id="previewBody">
+            <article class="empty-state-card">
+              <div class="empty-state-squirrel" aria-hidden="true"></div>
+              <div>
+                <p class="empty-state-label">No receipts yet</p>
+                <p class="empty-state-copy">Upload images or paste OCR text to start building your warm review list.</p>
+              </div>
+            </article>
+          </div>
+        </section>
+      </main>
+
+      <button class="camera-fab" type="button" aria-label="Take photo">
+        <span class="camera-squirrel" aria-hidden="true"></span>
+      </button>
+      <input
+        type="file"
+        id="cameraCaptureInput"
+        class="camera-input"
+        accept="image/*"
+        capture="environment"
+        aria-hidden="true"
+        tabindex="-1"
+      />
+    </div>
+
+    <div class="loading-overlay hidden" id="loadingOverlay">
+      <div class="loading-card">
+        <div class="acorn-spinner large"></div>
+        <p id="loadingText">Parsing receipts…</p>
+      </div>
+    </div>
+
+    <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true">
+      <div class="toast hidden" id="statusToast" role="status">
+        <span class="toast-message" id="toastMessage"></span>
+        <button class="toast-action hidden" id="toastActionBtn" type="button"></button>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,866 @@
+const splash = document.getElementById('splash');
+const appShell = document.getElementById('appShell');
+const loadingOverlay = document.getElementById('loadingOverlay');
+const loadingText = document.getElementById('loadingText');
+const parseFilesBtn = document.getElementById('parseFilesBtn');
+const receiptFiles = document.getElementById('receiptFiles');
+const uploadCountBadge = document.getElementById('uploadCountBadge');
+const uploadSelectionCopy = document.getElementById('uploadSelectionCopy');
+const uploadFileList = document.getElementById('uploadFileList');
+const clearAllUploadsBtn = document.getElementById('clearAllUploadsBtn');
+const cameraFab = document.querySelector('.camera-fab');
+const cameraCaptureInput = document.getElementById('cameraCaptureInput');
+const statusToast = document.getElementById('statusToast');
+const toastMessage = document.getElementById('toastMessage');
+const toastActionBtn = document.getElementById('toastActionBtn');
+const previewBody = document.getElementById('previewBody');
+const exportBtn = document.getElementById('exportBtn');
+const driveBtn = document.getElementById('driveBtn');
+
+let categories = [];
+let businessPurposes = {};
+let rows = [];
+let selectedUploadFiles = [];
+const uploadPreviewUrls = new Map();
+let toastTimer = null;
+let toastActionHandler = null;
+let lastParseAction = null; // remembered so the user can retry the last parse
+
+// Lightweight stage logging so failures are traceable in the browser console.
+function log(stage, ...args) {
+  console.log(`[acorn:${stage}]`, ...args);
+}
+function logError(stage, error) {
+  console.error(`[acorn:${stage}]`, error);
+}
+
+// --- Service worker registration + controlled update flow -------------------
+if ('serviceWorker' in navigator) {
+  let updateTriggered = false;
+
+  // Reload only after the USER accepts an update — ignores the first-install claim.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!updateTriggered) return;
+    window.location.reload();
+  });
+
+  const offerUpdate = (worker) => {
+    if (!worker) return;
+    log('sw', 'update ready');
+    showToast('새 버전이 준비됐어요.', {
+      actionLabel: '새로고침',
+      persistent: true,
+      onAction: () => {
+        updateTriggered = true;
+        worker.postMessage({ type: 'SKIP_WAITING' });
+      }
+    });
+  };
+
+  window.addEventListener('load', async () => {
+    try {
+      const registration = await navigator.serviceWorker.register('/service-worker.js');
+      log('sw', 'registered');
+
+      // An update may already be waiting from a previous visit.
+      if (registration.waiting && navigator.serviceWorker.controller) {
+        offerUpdate(registration.waiting);
+      }
+
+      registration.addEventListener('updatefound', () => {
+        const newWorker = registration.installing;
+        if (!newWorker) return;
+        newWorker.addEventListener('statechange', () => {
+          // "installed" while a controller already exists === an update (not first install).
+          if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            offerUpdate(newWorker);
+          }
+        });
+      });
+
+      // Catch updates during long-lived PWA sessions (phones keep the app open for days).
+      const checkForUpdate = () => registration.update().catch(() => {});
+      window.addEventListener('focus', checkForUpdate);
+      setInterval(checkForUpdate, 60 * 60 * 1000);
+    } catch (error) {
+      logError('sw', error);
+    }
+  });
+}
+
+
+setTimeout(() => {
+  splash.classList.add('hidden');
+  appShell.classList.remove('hidden');
+}, 1500);
+
+async function safeParseJsonResponse(response, fallbackError = '서버 응답을 읽지 못했어요.') {
+  const contentType = response.headers.get('content-type') || '';
+  const text = await response.text();
+  if (contentType.includes('application/json') && text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(fallbackError);
+    }
+  }
+  if (!response.ok) {
+    if (response.status === 503) throw new Error('공유 링크가 만료되었거나 연결이 불안정해요. 새 링크로 다시 접속해 주세요.');
+    if (response.status >= 500) throw new Error('서버에 일시적인 문제가 있어요. 잠시 후 다시 시도해 주세요.');
+  }
+  throw new Error(fallbackError);
+}
+
+async function init() {
+  try {
+    const response = await fetch('/api/categories');
+    categories = await safeParseJsonResponse(response, '카테고리를 불러오지 못했어요.');
+    log('init', `loaded ${categories.length} categories`);
+  } catch (error) {
+    logError('init', error);
+    categories = [];
+    showToast('카테고리를 불러오지 못했어요. 네트워크를 확인해 주세요.', {
+      actionLabel: '다시 시도',
+      persistent: true,
+      onAction: () => init()
+    });
+  }
+
+  // Business-purpose defaults are non-fatal: without them autofill is skipped,
+  // but the server still fills a default on export.
+  try {
+    const purposeRes = await fetch('/api/business-purposes');
+    businessPurposes = await safeParseJsonResponse(purposeRes, '기본 사업 목적 문구를 불러오지 못했어요.');
+    log('init', `loaded ${Object.keys(businessPurposes).length} business purposes`);
+  } catch (error) {
+    logError('init', error);
+    businessPurposes = {};
+  }
+
+  renderSelectedFiles();
+}
+
+function defaultBusinessPurpose(category) {
+  return businessPurposes[category] || businessPurposes.Uncategorized || '';
+}
+
+// Overwrite the purpose only if it's blank or still a known default sentence
+// (i.e. the user hasn't hand-edited it). Preserves manual edits on category change.
+function maybeAutofillPurpose(index) {
+  const row = rows[index];
+  if (!row) return;
+  const current = String(row.businessPurpose || '').trim();
+  const untouched = current === '' || Object.values(businessPurposes).includes(current);
+  if (!untouched) return;
+  row.businessPurpose = defaultBusinessPurpose(row.category);
+  const card = previewBody.querySelector(`[data-card-index="${index}"]`);
+  const input = card && card.querySelector('[data-field="businessPurpose"]');
+  if (input) input.value = row.businessPurpose;
+}
+
+function showLoading(message) {
+  loadingText.textContent = message;
+  loadingOverlay.classList.remove('hidden');
+}
+
+function hideLoading() {
+  loadingOverlay.classList.add('hidden');
+}
+
+function triggerCameraFeedback() {
+  cameraFab.classList.add('is-pressed');
+  window.setTimeout(() => cameraFab.classList.remove('is-pressed'), 180);
+  if (navigator.vibrate) {
+    navigator.vibrate(18);
+  }
+}
+
+function hideToast() {
+  if (toastTimer) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastActionHandler) {
+    toastActionBtn.removeEventListener('click', toastActionHandler);
+    toastActionHandler = null;
+  }
+  statusToast.classList.add('hidden');
+  toastActionBtn.classList.add('hidden');
+  toastActionBtn.textContent = '';
+}
+
+function showToast(message, options = {}) {
+  const { actionLabel, onAction, duration = 2400, persistent = false } = options;
+
+  hideToast();
+  toastMessage.textContent = message;
+  statusToast.classList.remove('hidden');
+
+  if (actionLabel && typeof onAction === 'function') {
+    toastActionBtn.textContent = actionLabel;
+    toastActionBtn.classList.remove('hidden');
+    toastActionHandler = () => {
+      hideToast();
+      onAction();
+    };
+    toastActionBtn.addEventListener('click', toastActionHandler);
+  }
+
+  if (!persistent) {
+    toastTimer = window.setTimeout(() => {
+      hideToast();
+    }, duration);
+  }
+}
+
+function promptNextCameraCapture() {
+  showToast('한 장 읽었어요. 바로 다음 영수증도 찍을까요?', {
+    actionLabel: '한 장 더 찍기',
+    persistent: true,
+    onAction: () => {
+      triggerCameraFeedback();
+      cameraCaptureInput.click();
+    }
+  });
+}
+
+async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  const { append = false, source = 'files' } = options;
+
+  if (!files.length) return;
+
+  const formData = new FormData();
+  files.forEach((file) => formData.append('receipts', file));
+
+  // Remember this call so the user can retry it after a failure.
+  lastParseAction = { type: 'files', files, loadingMessage, options };
+
+  if (source === 'camera') {
+    cameraFab.classList.add('is-busy');
+    showToast('영수증 읽는 중...', { persistent: true });
+  }
+  showLoading(loadingMessage);
+  log('parse-files', `uploading ${files.length} file(s)`);
+
+  try {
+    let response;
+    try {
+      response = await fetch('/api/parse-files', { method: 'POST', body: formData });
+    } catch (networkError) {
+      logError('parse-files:network', networkError);
+      throw new Error('네트워크 연결을 확인해 주세요. 오프라인이거나 연결이 불안정해요.');
+    }
+
+    const data = await safeParseJsonResponse(response, '영수증을 읽는 중 오류가 발생했어요.');
+    if (!response.ok) {
+      logError('parse-files:server', `HTTP ${response.status}`);
+      throw new Error(data.error || '서버에서 영수증을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    }
+
+    const nextRows = prepareParsedRows(data.results || []);
+    rows = append ? [...rows, ...nextRows] : nextRows;
+    renderRows();
+
+    const failed = nextRows.filter((row) => row._error).length;
+    log('parse-files', `done — ${nextRows.length - failed} ok, ${failed} failed`);
+    if (failed > 0) {
+      showToast(`${failed}건을 읽지 못했어요. 실패한 카드의 '다시 시도'를 눌러 주세요.`, { duration: 3600 });
+    } else if (source === 'camera') {
+      promptNextCameraCapture();
+    }
+  } catch (error) {
+    logError('parse-files', error);
+    showToast(error.message || '영수증을 읽지 못했어요.', {
+      actionLabel: '다시 시도',
+      persistent: true,
+      onAction: () => retryLastParse()
+    });
+  } finally {
+    if (source === 'camera') {
+      cameraFab.classList.remove('is-busy');
+    }
+    hideLoading();
+  }
+}
+
+function buildCategoryOptions(selected) {
+  return categories.map((item) => {
+    const isSelected = item.value === selected ? 'selected' : '';
+    return `<option value="${item.value}" ${isSelected}>${item.group} · ${item.label}</option>`;
+  }).join('');
+}
+
+function buildEmptyState() {
+  return `
+    <article class="empty-state-card">
+      <div class="empty-state-squirrel" aria-hidden="true"></div>
+      <div>
+        <p class="empty-state-label">No receipts yet</p>
+        <p class="empty-state-copy">Upload images or paste OCR text to start building your warm review list.</p>
+      </div>
+    </article>
+  `;
+}
+
+function describeStage(stage) {
+  switch (stage) {
+    case 'ocr': return '이미지에서 글자를 읽지 못했어요 (OCR 실패). 더 밝고 선명한 사진으로 다시 시도해 보세요.';
+    case 'read': return '파일을 읽지 못했어요. 파일이 손상되었을 수 있어요.';
+    case 'parse': return '텍스트에서 항목을 추출하지 못했어요 (파싱 실패).';
+    case 'network': return '네트워크 연결 문제로 처리하지 못했어요.';
+    default: return '영수증을 처리하지 못했어요.';
+  }
+}
+
+function buildErrorCard(row, index) {
+  const receiptNumber = String(index + 1).padStart(2, '0');
+  return `
+    <article class="receipt-card receipt-card-error" data-card-index="${index}">
+      <div class="receipt-card-head">
+        <div class="receipt-head-main">
+          <p class="receipt-kicker">Receipt ${receiptNumber}</p>
+          <strong class="receipt-error-title">${escapeHtml(row.sourceName || 'Unknown file')}</strong>
+        </div>
+        <span class="status-badge error" data-role="status">Error</span>
+      </div>
+      <p class="receipt-error-copy">${escapeHtml(describeStage(row.stage))}</p>
+      ${row.error ? `<pre class="receipt-error-detail">${escapeHtml(row.error)}</pre>` : ''}
+      <button class="secondary-btn receipt-retry-btn" type="button" data-retry-parse>다시 시도</button>
+    </article>
+  `;
+}
+
+async function retryLastParse() {
+  if (!lastParseAction) return;
+  log('retry', lastParseAction.type);
+  if (lastParseAction.type === 'files') {
+    await parseReceiptFiles(lastParseAction.files, lastParseAction.loadingMessage, lastParseAction.options);
+  }
+}
+
+function getReceiptStatus(row) {
+  const hasDescription = Boolean(String(row.description || '').trim());
+  const hasDate = Boolean(String(row.date || '').trim());
+  const hasAmount = Boolean(String(row.amount || '').trim());
+  const hasCategory = Boolean(String(row.category || '').trim()) && row.category !== 'Uncategorized';
+
+  if (!hasDescription && !hasAmount) {
+    return { label: 'Error', className: 'error' };
+  }
+
+  if (hasDescription && hasDate && hasAmount && hasCategory) {
+    return { label: 'Ready', className: 'ready' };
+  }
+
+  return { label: 'Review', className: 'review' };
+}
+
+function getCategoryChipLabel(categoryValue) {
+  const category = categories.find((item) => item.value === categoryValue);
+  return category ? category.label : 'Needs category';
+}
+
+function createOcrSnapshot(row) {
+  return {
+    date: row.date || '',
+    amount: row.amount || '',
+    description: row.description || '',
+    category: row.category || 'Uncategorized',
+    businessPurpose: row.businessPurpose || '',
+    rawText: row.rawText || '',
+    sourceName: row.sourceName || ''
+  };
+}
+
+function prepareParsedRows(nextRows) {
+  return (nextRows || []).map((row) => {
+    if (row && row.ok === false) {
+      return { ...row, _error: true };
+    }
+    // Auto-fill Business Purpose from the detected category (editable later).
+    const withPurpose = {
+      ...row,
+      businessPurpose: row.businessPurpose || defaultBusinessPurpose(row.category)
+    };
+    return { ...withPurpose, _ocrOriginal: createOcrSnapshot(withPurpose) };
+  });
+}
+
+function formatFileMeta(file) {
+  const sizeKb = Math.max(1, Math.round(file.size / 1024));
+  const extension = (file.name.split('.').pop() || '').toUpperCase();
+  return `${extension || 'FILE'} · ${sizeKb} KB`;
+}
+
+function normalizeSourceName(value = '') {
+  return String(value)
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .replace(/â€¯/g, ' ')
+    .trim();
+}
+
+function setSelectedUploadFiles(fileList) {
+  const nextFiles = Array.from(fileList || []);
+  selectedUploadFiles.forEach((file) => {
+    if (!nextFiles.includes(file) && uploadPreviewUrls.has(file)) {
+      URL.revokeObjectURL(uploadPreviewUrls.get(file));
+      uploadPreviewUrls.delete(file);
+    }
+  });
+  selectedUploadFiles = nextFiles;
+  selectedUploadFiles.forEach((file) => {
+    if (file.type.startsWith('image/') && !uploadPreviewUrls.has(file)) {
+      uploadPreviewUrls.set(file, URL.createObjectURL(file));
+    }
+  });
+  syncReceiptInputFiles();
+  renderSelectedFiles();
+}
+
+function syncReceiptInputFiles() {
+  if (typeof DataTransfer === 'undefined') return;
+  const dataTransfer = new DataTransfer();
+  selectedUploadFiles.forEach((file) => dataTransfer.items.add(file));
+  receiptFiles.files = dataTransfer.files;
+}
+
+function getPreviewForSource(sourceName) {
+  const normalizedSource = normalizeSourceName(sourceName);
+  const file = selectedUploadFiles.find((item) => item.type.startsWith('image/')
+    && normalizeSourceName(item.name) === normalizedSource);
+  return file ? uploadPreviewUrls.get(file) || '' : '';
+}
+
+function renderSelectedFiles() {
+  const files = selectedUploadFiles;
+
+  if (!files.length) {
+    uploadCountBadge.textContent = 'No files selected';
+    uploadSelectionCopy.textContent = 'Selected receipts will appear here.';
+    uploadFileList.innerHTML = '';
+    parseFilesBtn.textContent = 'Read receipts';
+    parseFilesBtn.disabled = true;
+    parseFilesBtn.classList.remove('is-ready');
+    parseFilesBtn.setAttribute('aria-disabled', 'true');
+    clearAllUploadsBtn.classList.add('hidden');
+    return;
+  }
+
+  uploadCountBadge.textContent = `${files.length} file${files.length > 1 ? 's' : ''} ready`;
+  uploadSelectionCopy.textContent = 'Everything is ready. Tap the highlighted parse button to turn these into receipt cards.';
+  parseFilesBtn.textContent = files.length > 1 ? `Parse ${files.length} files` : 'Parse 1 file';
+  parseFilesBtn.disabled = false;
+  parseFilesBtn.classList.add('is-ready');
+  parseFilesBtn.setAttribute('aria-disabled', 'false');
+  clearAllUploadsBtn.classList.remove('hidden');
+  uploadFileList.innerHTML = files.map((file, index) => `
+    <article class="upload-file-chip">
+      <div class="upload-file-icon" aria-hidden="true"></div>
+      <div class="upload-file-copy">
+        <strong>${escapeHtml(file.name)}</strong>
+        <span>${escapeHtml(formatFileMeta(file))}</span>
+      </div>
+      <button class="upload-file-remove" type="button" data-remove-upload-index="${index}" aria-label="Remove ${escapeHtml(file.name)}">Remove</button>
+    </article>
+  `).join('');
+}
+
+function removeSelectedUploadFile(index) {
+  setSelectedUploadFiles(selectedUploadFiles.filter((_, fileIndex) => fileIndex !== index));
+}
+
+function isMissingValue(value) {
+  return !String(value || '').trim();
+}
+
+function updateReceiptCard(index) {
+  const card = previewBody.querySelector(`[data-card-index="${index}"]`);
+  if (!card || !rows[index]) return;
+
+  const row = rows[index];
+  const status = getReceiptStatus(row);
+  const statusBadge = card.querySelector('[data-role="status"]');
+  const dateChip = card.querySelector('[data-role="date-chip"]');
+  const categoryChip = card.querySelector('[data-role="category-chip"]');
+  const sourceChip = card.querySelector('[data-role="source-chip"]');
+  const dateInput = card.querySelector('[data-role="date-input"]');
+  const amountInput = card.querySelector('[data-role="amount-input"]');
+  const dateGroup = card.querySelector('[data-role="date-group"]');
+  const amountGroup = card.querySelector('[data-role="amount-group"]');
+
+  if (statusBadge) {
+    statusBadge.className = `status-badge ${status.className}`;
+    statusBadge.textContent = status.label;
+  }
+
+  if (dateChip) {
+    dateChip.textContent = row.date || 'Add date';
+  }
+
+  if (categoryChip) {
+    categoryChip.textContent = getCategoryChipLabel(row.category);
+  }
+
+  if (sourceChip) {
+    sourceChip.textContent = row.sourceName || 'Manual entry';
+  }
+
+  if (dateInput) {
+    dateInput.classList.toggle('input-missing', isMissingValue(row.date));
+  }
+
+  if (amountInput) {
+    amountInput.classList.toggle('input-missing', isMissingValue(row.amount));
+  }
+
+  if (dateGroup) {
+    dateGroup.classList.toggle('needs-attention', isMissingValue(row.date));
+  }
+
+  if (amountGroup) {
+    amountGroup.classList.toggle('needs-attention', isMissingValue(row.amount));
+  }
+}
+
+function renderRows() {
+  if (!rows.length) {
+    previewBody.innerHTML = buildEmptyState();
+    return;
+  }
+
+  previewBody.innerHTML = rows.map((row, index) => {
+    if (row._error) {
+      return buildErrorCard(row, index);
+    }
+    const status = getReceiptStatus(row);
+    const receiptNumber = String(index + 1).padStart(2, '0');
+    const previewUrl = getPreviewForSource(row.sourceName);
+    const missingDate = isMissingValue(row.date);
+    const missingAmount = isMissingValue(row.amount);
+
+    return `
+      <article class="receipt-card" data-card-index="${index}">
+        <div class="receipt-card-head">
+          <div class="receipt-head-main">
+            <p class="receipt-kicker">Receipt ${receiptNumber}</p>
+            <input
+              class="preview-input receipt-title"
+              data-field="description"
+              data-index="${index}"
+              value="${escapeHtml(row.description || '')}"
+              placeholder="Receipt description"
+            />
+          </div>
+          <div class="receipt-side">
+            <span class="status-badge ${status.className}" data-role="status">${status.label}</span>
+            <label class="field-group receipt-amount-group ${missingAmount ? 'needs-attention' : ''}" data-role="amount-group">
+              <span>Amount</span>
+              <input
+                class="preview-input money ${missingAmount ? 'input-missing' : ''}"
+                data-role="amount-input"
+                data-field="amount"
+                data-index="${index}"
+                value="${escapeHtml(row.amount || '')}"
+                placeholder="$0.00"
+              />
+            </label>
+          </div>
+        </div>
+        <div class="receipt-meta-row">
+          <span class="chip chip-index">Receipt ${receiptNumber}</span>
+          <span class="chip chip-date" data-role="date-chip">${escapeHtml(row.date || 'Add date')}</span>
+          <span class="chip chip-category" data-role="category-chip">${escapeHtml(getCategoryChipLabel(row.category))}</span>
+          <span class="chip chip-source" data-role="source-chip">${escapeHtml(row.sourceName || 'Manual entry')}</span>
+        </div>
+        <div class="receipt-card-body ${previewUrl ? 'has-compare-panel' : ''}">
+          <div class="receipt-editor-pane">
+            <div class="receipt-fields">
+              <label class="field-group ${missingDate ? 'needs-attention' : ''}" data-role="date-group">
+                <span>Date</span>
+                <input
+                  class="preview-input ${missingDate ? 'input-missing' : ''}"
+                  data-role="date-input"
+                  data-field="date"
+                  data-index="${index}"
+                  value="${escapeHtml(row.date || '')}"
+                  placeholder="YYYY-MM-DD"
+                />
+              </label>
+              <label class="field-group">
+                <span>Category</span>
+                <select class="preview-select" data-field="category" data-index="${index}">
+                  ${buildCategoryOptions(row.category || 'Uncategorized')}
+                </select>
+              </label>
+            </div>
+            <label class="field-group business-purpose-group">
+              <span>Business Purpose</span>
+              <textarea
+                class="preview-input business-purpose-input"
+                data-field="businessPurpose"
+                data-index="${index}"
+                rows="2"
+                placeholder="Why is this a business expense?"
+              >${escapeHtml(row.businessPurpose || '')}</textarea>
+            </label>
+            <details class="raw-preview">
+              <summary>Raw OCR preview</summary>
+              ${previewUrl ? `
+                <div class="raw-preview-media">
+                  <img src="${previewUrl}" alt="${escapeHtml(row.sourceName || 'Receipt preview')}" />
+                </div>
+              ` : ''}
+              <pre>${escapeHtml(row.rawText || 'No OCR text available.')}</pre>
+            </details>
+          </div>
+          ${previewUrl ? `
+            <aside class="receipt-compare-panel">
+              <p class="compare-panel-label">Receipt image</p>
+              <button class="receipt-thumb-button" type="button" data-open-thumb="${index}">
+                <img class="receipt-thumb" src="${previewUrl}" alt="${escapeHtml(row.sourceName || 'Receipt thumbnail')}" />
+                <span class="receipt-thumb-copy">
+                  <strong>Compare with source</strong>
+                  <span>This stays beside the fields so you can correct while looking at the receipt.</span>
+                </span>
+              </button>
+              <div class="receipt-thumb-stage">
+                <img src="${previewUrl}" alt="${escapeHtml(row.sourceName || 'Receipt preview')}" />
+              </div>
+              <button class="secondary-btn reset-ocr-btn" type="button" data-reset-ocr="${index}">Reset to OCR</button>
+            </aside>
+          ` : `
+            <aside class="receipt-compare-panel no-image-panel">
+              <p class="compare-panel-label">Receipt image</p>
+              <p class="compare-panel-copy">No image preview is available for this entry, but you can still compare against the raw OCR text and reset the fields if needed.</p>
+              <button class="secondary-btn reset-ocr-btn" type="button" data-reset-ocr="${index}">Reset to OCR</button>
+            </aside>
+          `}
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+previewBody.addEventListener('input', (event) => {
+  const target = event.target;
+  const index = Number(target.dataset.index);
+  const field = target.dataset.field;
+  if (Number.isInteger(index) && rows[index]) {
+    rows[index][field] = target.value;
+    updateReceiptCard(index);
+  }
+});
+
+previewBody.addEventListener('change', (event) => {
+  const target = event.target;
+  const index = Number(target.dataset.index);
+  const field = target.dataset.field;
+  if (Number.isInteger(index) && rows[index]) {
+    rows[index][field] = target.value;
+    if (field === 'category') {
+      maybeAutofillPurpose(index);
+    }
+    updateReceiptCard(index);
+  }
+});
+
+previewBody.addEventListener('click', (event) => {
+  const retryButton = event.target.closest('[data-retry-parse]');
+  if (retryButton) {
+    retryLastParse();
+    return;
+  }
+
+  const resetButton = event.target.closest('[data-reset-ocr]');
+  if (resetButton) {
+    const index = Number(resetButton.dataset.resetOcr);
+    if (Number.isInteger(index) && rows[index] && rows[index]._ocrOriginal) {
+      rows[index] = {
+        ...rows[index],
+        ...rows[index]._ocrOriginal
+      };
+      renderRows();
+    }
+    return;
+  }
+
+  const thumbButton = event.target.closest('[data-open-thumb]');
+  if (thumbButton) {
+    const index = Number(thumbButton.dataset.openThumb);
+    const panel = previewBody.querySelector(`[data-card-index="${index}"] .receipt-thumb-stage img`);
+    if (panel) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+});
+
+receiptFiles.addEventListener('change', () => {
+  setSelectedUploadFiles(receiptFiles.files);
+});
+
+uploadFileList.addEventListener('click', (event) => {
+  const removeButton = event.target.closest('[data-remove-upload-index]');
+  if (!removeButton) return;
+  removeSelectedUploadFile(Number(removeButton.dataset.removeUploadIndex));
+});
+
+clearAllUploadsBtn.addEventListener('click', () => {
+  setSelectedUploadFiles([]);
+});
+
+parseFilesBtn.addEventListener('click', async () => {
+  hideToast();
+  if (!selectedUploadFiles.length) return;
+  parseFilesBtn.classList.remove('is-ready');
+  await parseReceiptFiles(selectedUploadFiles, 'Reading receipt files…');
+  renderSelectedFiles();
+});
+
+cameraFab.addEventListener('pointerdown', () => {
+  cameraFab.classList.add('is-pressed');
+});
+
+['pointerup', 'pointercancel', 'pointerleave'].forEach((eventName) => {
+  cameraFab.addEventListener(eventName, () => {
+    cameraFab.classList.remove('is-pressed');
+  });
+});
+
+cameraFab.addEventListener('click', () => {
+  triggerCameraFeedback();
+  hideToast();
+  cameraCaptureInput.click();
+});
+
+cameraCaptureInput.addEventListener('change', async () => {
+  const shouldAppend = rows.length > 0;
+  await parseReceiptFiles(
+    cameraCaptureInput.files,
+    'Scanning captured receipt…',
+    { append: shouldAppend, source: 'camera' }
+  );
+  cameraCaptureInput.value = '';
+});
+
+exportBtn.addEventListener('click', async () => {
+  if (!rows.length) return;
+  showLoading('Creating Excel file…');
+  try {
+    const response = await fetch('/api/export/xlsx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows })
+    });
+    if (!response.ok) {
+      const data = await safeParseJsonResponse(response, '엑셀 파일을 만들지 못했어요.');
+      throw new Error(data.error || '엑셀 파일을 만들지 못했어요.');
+    }
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'receipts.xlsx';
+    a.click();
+    window.URL.revokeObjectURL(url);
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    hideLoading();
+  }
+});
+
+async function ensureDriveConnected() {
+  const res = await fetch('/api/drive/status');
+  const { connected } = await res.json();
+  if (connected) return true;
+  return connectDriveViaPopup();
+}
+
+// Opens the Google login/consent popup and resolves once connected (or cancelled).
+function connectDriveViaPopup() {
+  return new Promise((resolve) => {
+    const popup = window.open('/api/drive/auth', 'drive-auth', 'width=520,height=680');
+    if (!popup) {
+      showToast('팝업이 차단됐어요. 팝업 허용 후 다시 시도해 주세요.');
+      resolve(false);
+      return;
+    }
+    log('drive', 'opened connect popup');
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('message', onMessage);
+      clearInterval(poll);
+      resolve(val);
+    };
+    const onMessage = (event) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data && event.data.type === 'drive-connected') {
+        try { popup.close(); } catch (e) { /* ignore */ }
+        finish(true);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    // Fallback: poll status (in case postMessage is blocked) and detect a
+    // popup the user closed without finishing.
+    const poll = setInterval(async () => {
+      try {
+        const r = await fetch('/api/drive/status');
+        const { connected } = await r.json();
+        if (connected) { try { popup.close(); } catch (e) {} finish(true); return; }
+      } catch (e) { /* keep polling */ }
+      if (popup.closed) finish(false);
+    }, 1000);
+  });
+}
+
+driveBtn.addEventListener('click', async () => {
+  if (!rows.length) return;
+
+  try {
+    const connected = await ensureDriveConnected();
+    if (!connected) {
+      showToast('Google Drive 연결이 취소됐어요.');
+      return;
+    }
+  } catch (error) {
+    logError('drive:connect', error);
+    showToast('Google Drive 연결 상태를 확인하지 못했어요.');
+    return;
+  }
+
+  showLoading('Uploading to Google Drive…');
+  log('drive', 'uploading export');
+  try {
+    const response = await fetch('/api/drive/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows })
+    });
+    const data = await safeParseJsonResponse(response, 'Google Drive 업로드에 실패했어요.');
+    if (!response.ok) {
+      throw new Error(data.error || 'Drive upload failed');
+    }
+    window.open(data.file.webViewLink, '_blank');
+    showToast('Google Drive에 저장했어요.');
+  } catch (error) {
+    logError('drive', error);
+    showToast(error.message);
+  } finally {
+    hideLoading();
+  }
+});
+
+init();

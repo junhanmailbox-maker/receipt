@@ -1,0 +1,241 @@
+const { inferCategory } = require('./categories');
+
+const MONTHS = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12
+};
+
+const DATE_PATTERNS = [
+  /\b(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g,
+  /\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/g,
+  /\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*)[\s,]+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,'’]+)(\d{2,4})\b/gi,
+  /\b(\d{1,2})(?:st|nd|rd|th)?\s+((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*)(?:[\s,'’]+)(\d{2,4})\b/gi
+];
+
+const TOTAL_HINTS = [
+  /grand\s*total/i,
+  /amount\s*due/i,
+  /^total\b/i,
+  /total\s*usd/i,
+  /balance\s*due/i,
+  /net\s*amount/i,
+  /charged/i,
+  /debit/i,
+  /credit/i
+];
+
+function cleanText(text = '') {
+  return text
+    .replace(/\r/g, '\n')
+    .replace(/[|]+/g, ' ')
+    .replace(/[ 	]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function lines(text = '') {
+  return cleanText(text)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function normalizeYear(year) {
+  const numeric = Number.parseInt(year, 10);
+  if (!Number.isFinite(numeric)) return null;
+  if (String(year).length === 2) {
+    return numeric <= 69 ? 2000 + numeric : 1900 + numeric;
+  }
+  return numeric;
+}
+
+function monthNumber(token) {
+  return MONTHS[String(token || '').toLowerCase()] || null;
+}
+
+function isValidDateParts(year, month, day) {
+  if (!year || !month || !day) return false;
+  const guess = new Date(Date.UTC(year, month - 1, day));
+  return guess.getUTCFullYear() === year
+    && guess.getUTCMonth() === month - 1
+    && guess.getUTCDate() === day;
+}
+
+function toIsoDate(year, month, day) {
+  if (!isValidDateParts(year, month, day)) return '';
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function normalizeDate(raw) {
+  if (!raw) return '';
+  const cleaned = String(raw)
+    .replace(/[’']/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let match = cleaned.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})$/);
+  if (match) {
+    return toIsoDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  }
+
+  match = cleaned.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);
+  if (match) {
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    const year = normalizeYear(match[3]);
+    const monthFirst = toIsoDate(year, first, second);
+    if (monthFirst) return monthFirst;
+    return toIsoDate(year, second, first);
+  }
+
+  match = cleaned.match(/^((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s|,|')+(\d{2,4})$/i);
+  if (match) {
+    return toIsoDate(normalizeYear(match[3]), monthNumber(match[1]), Number(match[2]));
+  }
+
+  match = cleaned.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*)(?:\s|,|')+(\d{2,4})$/i);
+  if (match) {
+    return toIsoDate(normalizeYear(match[3]), monthNumber(match[2]), Number(match[1]));
+  }
+
+  const guess = new Date(cleaned.replace(/(\d{1,2})[.](\d{1,2})[.](\d{2,4})/, '$1/$2/$3'));
+  if (!Number.isNaN(guess.getTime())) {
+    return guess.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+function dateContextScore(line = '') {
+  return (/date|dated|issued|check|stay|arrival|departure|txn|transaction|posted/i.test(line) ? 8 : 0)
+    + (/time/i.test(line) ? -1 : 0)
+    + (/thank you|subtotal|tax|total/i.test(line) ? -2 : 0);
+}
+
+function extractDateCandidates(text) {
+  const candidates = [];
+  const ls = lines(text);
+
+  ls.forEach((line, index) => {
+    DATE_PATTERNS.forEach((pattern) => {
+      pattern.lastIndex = 0;
+      for (const match of line.matchAll(pattern)) {
+        const value = normalizeDate(match[0].replace(/\b(?:at\s+)?\d{1,2}:\d{2}\s*[APMH]{1,2}\b/gi, '').trim());
+        if (!value) continue;
+        candidates.push({
+          value,
+          score: dateContextScore(line)
+            + Math.max(0, 6 - index * 0.2)
+            + (/\d{4}/.test(match[0]) ? 2 : 1)
+            + (/[A-Za-z]{3,}/.test(match[0]) ? 2 : 0),
+          raw: match[0]
+        });
+      }
+    });
+  });
+
+  return candidates;
+}
+
+function extractDate(text) {
+  const candidates = extractDateCandidates(text);
+  if (!candidates.length) return '';
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].value;
+}
+
+function parseCurrency(value) {
+  if (!value) return null;
+  const cleaned = value.replace(/[^\d.,-]/g, '');
+  if (!cleaned) return null;
+  // Receipts here use US formatting, so commas are thousands separators — strip them.
+  const normalized = cleaned.replace(/,/g, '');
+  const num = Number.parseFloat(normalized);
+  return Number.isFinite(num) ? num.toFixed(2) : null;
+}
+
+function extractAmount(text) {
+  const ls = lines(text);
+  const candidates = [];
+
+  ls.forEach((line, index) => {
+    const moneyMatches = [...line.matchAll(/([$€£]?\s?\d+[\d,]*\.\d{2})/g)];
+    if (!moneyMatches.length) return;
+    const score = TOTAL_HINTS.reduce((acc, hint) => acc + (hint.test(line) ? 10 : 0), 0)
+      + (/tax/i.test(line) ? -3 : 0)
+      + (/subtotal/i.test(line) ? -4 : 0)
+      + (/tip/i.test(line) ? -2 : 0)
+      + Math.max(0, 4 - index * 0.1);
+
+    for (const match of moneyMatches) {
+      const value = parseCurrency(match[1]);
+      if (value) candidates.push({ value, score, raw: line });
+    }
+  });
+
+  if (!candidates.length) return '';
+  candidates.sort((a, b) => b.score - a.score || Number(b.value) - Number(a.value));
+  return candidates[0].value;
+}
+
+function looksLikeMerchant(line) {
+  if (!line) return false;
+  if (line.length < 2) return false;
+  if (/^(receipt|invoice|thank you|order|visa|mastercard|approved|terminal|server|cashier|table|guest|change|subtotal|tax|tip|total)\b/i.test(line)) return false;
+  if (/^\d+$/.test(line)) return false;
+  if (/^[#*\-=_]+$/.test(line)) return false;
+  return true;
+}
+
+function extractDescription(text) {
+  const ls = lines(text);
+  const merchant = ls.find(looksLikeMerchant) || 'Receipt';
+  return merchant.slice(0, 120);
+}
+
+function parseReceiptText(text, sourceName = '') {
+  const cleaned = cleanText(text);
+  const date = extractDate(cleaned);
+  const amount = extractAmount(cleaned);
+  const description = extractDescription(cleaned || sourceName);
+  const category = inferCategory(`${sourceName}\n${cleaned}\n${description}`);
+
+  return {
+    date: date || '',
+    category,
+    description,
+    amount: amount || '',
+    rawText: cleaned,
+    sourceName
+  };
+}
+
+module.exports = {
+  parseReceiptText,
+  cleanText,
+  extractDate,
+  extractAmount,
+  extractDescription,
+  normalizeDate
+};

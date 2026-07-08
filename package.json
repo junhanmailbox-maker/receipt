@@ -1,0 +1,74 @@
+{
+  "name": "kpop-receipt-ledger",
+  "version": "1.0.0",
+  "description": "Mobile-first receipt parsing web app for K-pop artist business expenses",
+  "author": "Acorn Ledger Team",
+  "main": "electron/main.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "desktop": "electron .",
+    "share:mobile": "node scripts/share-mobile.js",
+    "build:mac": "electron-builder --mac dmg zip --universal --publish never",
+    "build:win": "electron-builder --win nsis portable --x64 --publish never",
+    "build:win:arm64": "electron-builder --win nsis portable --arm64 --publish never",
+    "build:dir": "electron-builder --dir --publish never",
+    "test": "node tests/parser.test.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "googleapis": "^144.0.0",
+    "localtunnel": "^2.0.2",
+    "multer": "^1.4.5-lts.1",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.34.5",
+    "tesseract.js": "^5.1.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^40.8.0",
+    "electron-builder": "^26.8.1"
+  },
+  "build": {
+    "appId": "com.acornledger.desktop",
+    "productName": "Acorn Ledger",
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/tesseract.js/**"
+    ],
+    "extraResources": [
+      {
+        "from": "tessdata",
+        "to": "tessdata"
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

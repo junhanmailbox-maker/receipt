@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output (electron-builder). NOTE: build/ is kept — it holds source icons.
+dist/
+.electron-builder-cache/
+.electron-cache/
+
+# Runtime temp
+tmp-uploads/
+
+# Stray vendored library (not referenced by source)
+.tmp_pillow/
+
+# Local mobile-tunnel binaries (cloudflared) — not needed for the web deploy
+tools/
+
+# macOS text clipping junk
+*.textClipping
+
+# Secrets — never commit
+.env
+.env.*
+credentials/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS cruft
+.DS_Store
