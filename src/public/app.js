@@ -15,6 +15,7 @@ const toastMessage = document.getElementById('toastMessage');
 const toastActionBtn = document.getElementById('toastActionBtn');
 const previewBody = document.getElementById('previewBody');
 const exportBtn = document.getElementById('exportBtn');
+const exportThumbsBtn = document.getElementById('exportThumbsBtn');
 const driveBtn = document.getElementById('driveBtn');
 
 let categories = [];
@@ -368,6 +369,7 @@ function createOcrSnapshot(row) {
     description: row.description || '',
     category: row.category || 'Uncategorized',
     businessPurpose: row.businessPurpose || '',
+    thumbnail: row.thumbnail || null,
     rawText: row.rawText || '',
     sourceName: row.sourceName || ''
   };
@@ -775,6 +777,35 @@ exportBtn.addEventListener('click', async () => {
     window.URL.revokeObjectURL(url);
   } catch (error) {
     alert(error.message);
+  } finally {
+    hideLoading();
+  }
+});
+
+exportThumbsBtn.addEventListener('click', async () => {
+  if (!rows.length) return;
+  showLoading('Creating Excel with images…');
+  log('export-thumbnails', `exporting ${rows.length} rows`);
+  try {
+    const response = await fetch('/api/export/xlsx-thumbnails', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows })
+    });
+    if (!response.ok) {
+      const data = await safeParseJsonResponse(response, '이미지 포함 엑셀을 만들지 못했어요.');
+      throw new Error(data.error || '이미지 포함 엑셀을 만들지 못했어요.');
+    }
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'receipts-with-images.xlsx';
+    a.click();
+    window.URL.revokeObjectURL(url);
+  } catch (error) {
+    logError('export-thumbnails', error);
+    showToast(error.message);
   } finally {
     hideLoading();
   }

@@ -3,9 +3,10 @@ const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const { parseReceiptText } = require('../utils/parser');
-const { workbookBuffer } = require('../services/exportService');
+const { workbookBuffer, workbookWithThumbnailsBuffer } = require('../services/exportService');
 const drive = require('../services/driveService');
 const { ocrFile } = require('../services/ocrService');
+const { makeThumbnailDataUrl } = require('../services/thumbnailService');
 const categories = require('../data/category-list.json');
 const businessPurposes = require('../data/business-purposes.json');
 const { getUploadTempPath } = require('../config/appPaths');
@@ -44,18 +45,23 @@ router.post('/parse-files', upload.array('receipts', 30), async (req, res) => {
 
     try {
       let text = '';
+      let thumbnail = null;
       if (ext === '.txt') {
         text = fs.readFileSync(file.path, 'utf8');
       } else {
         stage = 'ocr';
         text = await ocrFile(file.path);
+        // Compressed thumbnail for the optional "Export with thumbnails" path.
+        // Generated here while the uploaded file still exists (unlinked below).
+        thumbnail = await makeThumbnailDataUrl(file.path);
       }
 
       stage = 'parse';
       results.push({
         count: index + 1,
         ok: true,
-        ...parseReceiptText(text, originalName)
+        ...parseReceiptText(text, originalName),
+        thumbnail
       });
     } catch (error) {
       console.error(`[api:parse-files] "${originalName}" failed at stage "${stage}":`, error);
@@ -84,6 +90,21 @@ router.post('/export/xlsx', express.json({ limit: '5mb' }), (req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="receipts.xlsx"');
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.send(buffer);
+});
+
+// Same as /export/xlsx but embeds each row's compressed thumbnail in a
+// "Receipt Image" column. Higher body limit because rows carry base64 thumbs.
+router.post('/export/xlsx-thumbnails', express.json({ limit: '50mb' }), async (req, res) => {
+  try {
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    const buffer = await workbookWithThumbnailsBuffer(rows);
+    res.setHeader('Content-Disposition', 'attachment; filename="receipts-with-images.xlsx"');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.send(buffer);
+  } catch (error) {
+    console.error('[api:export/xlsx-thumbnails] failed:', error);
+    res.status(500).json({ error: error.message || 'Failed to build Excel with thumbnails.' });
+  }
 });
 
 function driveRedirectUri(req) {
