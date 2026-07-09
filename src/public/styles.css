@@ -1253,3 +1253,28 @@ textarea:focus {
   line-height: 1.45;
 }
 
+/* --- Delete / clear controls (Phase 2-1 persistence) -------------------- */
+.receipt-delete-btn {
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid rgba(138, 58, 36, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: #8a3a24;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.receipt-delete-btn:hover {
+  background: rgba(138, 58, 36, 0.08);
+}
+
+.receipt-card-error .receipt-delete-btn {
+  margin-left: 8px;
+}
+
+.subtle-btn {
+  opacity: 0.85;
+}
+

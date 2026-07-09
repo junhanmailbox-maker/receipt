@@ -17,6 +17,7 @@ const previewBody = document.getElementById('previewBody');
 const exportBtn = document.getElementById('exportBtn');
 const exportThumbsBtn = document.getElementById('exportThumbsBtn');
 const driveBtn = document.getElementById('driveBtn');
+const clearSavedBtn = document.getElementById('clearSavedBtn');
 
 let categories = [];
 let businessPurposes = {};
@@ -33,6 +34,95 @@ function log(stage, ...args) {
 }
 function logError(stage, error) {
   console.error(`[acorn:${stage}]`, error);
+}
+
+// --- IndexedDB persistence (Phase 2-1) --------------------------------------
+// Frontend-only. Persists SUCCESSFUL rows (incl _ocrOriginal), excludes _error.
+// Degrades gracefully to session-only if IndexedDB is unavailable.
+const storage = window.AcornStorage || null;
+let storageWarned = false;
+const saveTimers = new Map(); // id -> debounce timer for per-row saves
+
+function newId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return `r-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function nowStamp() {
+  return new Date().toISOString();
+}
+
+// Exact shape written to IndexedDB. Includes _ocrOriginal so "Reset to OCR"
+// still works after refresh; excludes the UI-derived _error flag.
+function toPersisted(row) {
+  return {
+    id: row.id,
+    date: row.date || '',
+    category: row.category || '',
+    description: row.description || '',
+    amount: row.amount || '',
+    businessPurpose: row.businessPurpose || '',
+    rawText: row.rawText || '',
+    sourceName: row.sourceName || '',
+    thumbnail: row.thumbnail || null,
+    ok: row.ok !== false,
+    createdAt: row.createdAt || nowStamp(),
+    updatedAt: row.updatedAt || nowStamp(),
+    _ocrOriginal: row._ocrOriginal || createOcrSnapshot(row)
+  };
+}
+
+function warnStorageUnavailable() {
+  if (storageWarned) return;
+  storageWarned = true;
+  log('storage', 'unavailable — running session-only');
+  showToast('Local saving is unavailable. Receipts will stay only until this session ends.', { duration: 3600 });
+}
+
+// Persist all successful rows (failed / _error rows stay session-only).
+function persistAllRows() {
+  if (!storage) return;
+  const toSave = rows.filter((row) => row && !row._error).map(toPersisted);
+  if (!toSave.length) return;
+  storage.saveReceipts(toSave).then((ok) => {
+    if (ok === false && !storage.available) warnStorageUnavailable();
+  });
+}
+
+// Debounced single-row save after edits.
+function saveRowSoon(row) {
+  if (!storage || !row || row._error || row.id == null) return;
+  const existing = saveTimers.get(row.id);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    saveTimers.delete(row.id);
+    row.updatedAt = nowStamp();
+    storage.saveReceipt(toPersisted(row)).then((ok) => {
+      if (ok === false && !storage.available) warnStorageUnavailable();
+    });
+  }, 400);
+  saveTimers.set(row.id, timer);
+}
+
+// Restore saved receipts on app load (after categories are available so the
+// category dropdown renders correctly).
+async function restoreReceipts() {
+  if (!storage) { warnStorageUnavailable(); return; }
+  const ready = await storage.initReceiptStore();
+  if (!ready || !storage.available) { warnStorageUnavailable(); return; }
+  const saved = await storage.getAllReceipts();
+  if (!saved.length) return;
+  saved.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  rows = saved.map((row) => ({
+    ...row,
+    _error: row.ok === false,                                   // re-derive (stored rows are all ok)
+    _ocrOriginal: row._ocrOriginal || createOcrSnapshot(row)    // fallback for older saves
+  }));
+  renderRows();
+  log('storage', `restored ${rows.length} receipt(s)`);
+  showToast('Saved receipts restored.', { duration: 2400 });
 }
 
 // --- Service worker registration + controlled update flow -------------------
@@ -138,6 +228,7 @@ async function init() {
     businessPurposes = {};
   }
 
+  await restoreReceipts();
   renderSelectedFiles();
 }
 
@@ -262,6 +353,7 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
     const nextRows = prepareParsedRows(data.results || []);
     rows = append ? [...rows, ...nextRows] : nextRows;
     renderRows();
+    persistAllRows();
 
     const failed = nextRows.filter((row) => row._error).length;
     log('parse-files', `done — ${nextRows.length - failed} ok, ${failed} failed`);
@@ -328,6 +420,7 @@ function buildErrorCard(row, index) {
       <p class="receipt-error-copy">${escapeHtml(describeStage(row.stage))}</p>
       ${row.error ? `<pre class="receipt-error-detail">${escapeHtml(row.error)}</pre>` : ''}
       <button class="secondary-btn receipt-retry-btn" type="button" data-retry-parse>다시 시도</button>
+      <button class="secondary-btn receipt-delete-btn" type="button" data-delete-id="${escapeHtml(row.id || '')}">Remove</button>
     </article>
   `;
 }
@@ -376,13 +469,17 @@ function createOcrSnapshot(row) {
 }
 
 function prepareParsedRows(nextRows) {
+  const stamp = nowStamp();
   return (nextRows || []).map((row) => {
     if (row && row.ok === false) {
-      return { ...row, _error: true };
+      return { ...row, id: newId(), _error: true }; // id for delete; not persisted
     }
     // Auto-fill Business Purpose from the detected category (editable later).
     const withPurpose = {
       ...row,
+      id: newId(),
+      createdAt: stamp,
+      updatedAt: stamp,
       businessPurpose: row.businessPurpose || defaultBusinessPurpose(row.category)
     };
     return { ...withPurpose, _ocrOriginal: createOcrSnapshot(withPurpose) };
@@ -575,6 +672,7 @@ function renderRows() {
           <span class="chip chip-date" data-role="date-chip">${escapeHtml(row.date || 'Add date')}</span>
           <span class="chip chip-category" data-role="category-chip">${escapeHtml(getCategoryChipLabel(row.category))}</span>
           <span class="chip chip-source" data-role="source-chip">${escapeHtml(row.sourceName || 'Manual entry')}</span>
+          <button class="receipt-delete-btn" type="button" data-delete-id="${escapeHtml(row.id || '')}">Remove</button>
         </div>
         <div class="receipt-card-body ${previewUrl ? 'has-compare-panel' : ''}">
           <div class="receipt-editor-pane">
@@ -661,6 +759,7 @@ previewBody.addEventListener('input', (event) => {
   if (Number.isInteger(index) && rows[index]) {
     rows[index][field] = target.value;
     updateReceiptCard(index);
+    saveRowSoon(rows[index]);
   }
 });
 
@@ -674,10 +773,26 @@ previewBody.addEventListener('change', (event) => {
       maybeAutofillPurpose(index);
     }
     updateReceiptCard(index);
+    saveRowSoon(rows[index]);
   }
 });
 
 previewBody.addEventListener('click', (event) => {
+  const deleteButton = event.target.closest('[data-delete-id]');
+  if (deleteButton) {
+    const id = deleteButton.dataset.deleteId;
+    if (id && window.confirm('이 영수증을 삭제할까요?')) {
+      const idx = rows.findIndex((r) => r && r.id === id);
+      if (idx !== -1) {
+        rows.splice(idx, 1);
+        renderRows();
+      }
+      if (storage) storage.deleteReceipt(id);
+      log('storage', `deleted ${id}`);
+    }
+    return;
+  }
+
   const retryButton = event.target.closest('[data-retry-parse]');
   if (retryButton) {
     retryLastParse();
@@ -692,7 +807,9 @@ previewBody.addEventListener('click', (event) => {
         ...rows[index],
         ...rows[index]._ocrOriginal
       };
+      rows[index].updatedAt = nowStamp();
       renderRows();
+      saveRowSoon(rows[index]);
     }
     return;
   }
@@ -762,7 +879,8 @@ exportBtn.addEventListener('click', async () => {
     const response = await fetch('/api/export/xlsx', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows })
+      // text-only export needs no images — strip thumbnail + _ocrOriginal to keep the payload small
+      body: JSON.stringify({ rows: rows.map(({ thumbnail, _ocrOriginal, ...rest }) => rest) })
     });
     if (!response.ok) {
       const data = await safeParseJsonResponse(response, '엑셀 파일을 만들지 못했어요.');
@@ -790,7 +908,8 @@ exportThumbsBtn.addEventListener('click', async () => {
     const response = await fetch('/api/export/xlsx-thumbnails', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows })
+      // keep thumbnail (needed for embedding); drop _ocrOriginal (a duplicate thumbnail)
+      body: JSON.stringify({ rows: rows.map(({ _ocrOriginal, ...rest }) => rest) })
     });
     if (!response.ok) {
       const data = await safeParseJsonResponse(response, '이미지 포함 엑셀을 만들지 못했어요.');
@@ -893,5 +1012,16 @@ driveBtn.addEventListener('click', async () => {
     hideLoading();
   }
 });
+
+if (clearSavedBtn) {
+  clearSavedBtn.addEventListener('click', async () => {
+    if (!window.confirm('이 기기에 저장된 영수증을 모두 지웁니다. 계속할까요?')) return;
+    rows = [];
+    renderRows();
+    if (storage) await storage.clearReceipts();
+    log('storage', 'cleared all saved receipts');
+    showToast('저장된 영수증을 모두 지웠어요.');
+  });
+}
 
 init();
