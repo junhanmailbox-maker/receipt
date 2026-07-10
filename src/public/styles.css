@@ -1504,3 +1504,22 @@ body { background: var(--white); }
 .receipt-delete-btn { border-color: var(--gray-line); color: var(--gray); }
 .receipt-delete-btn:hover { background: #f5f5f5; }
 
+/* Hero banner image (Ducky Ledger coffee-shop art).
+   Single full-width <img> — replaces the old text/deco hero. width:100% + height:auto
+   keeps the true aspect ratio at every viewport (never stretched, never cropped),
+   so desktop shows the full wide banner and mobile scales it down proportionally. */
+.hero-image-card {
+  display: block;          /* override the base .hero-card grid + mobile media rules */
+  padding: 0;
+  min-height: 0;           /* let the image set the height, don't force/crop */
+  overflow: hidden;
+  border-radius: 28px;     /* keep rounded hero-card corners */
+  background: var(--white);
+}
+.hero-image {
+  display: block;
+  width: 100%;
+  height: auto;            /* preserve aspect ratio — full image always visible */
+  border-radius: 28px;
+}
+
