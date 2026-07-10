@@ -18,6 +18,18 @@ const exportBtn = document.getElementById('exportBtn');
 const exportThumbsBtn = document.getElementById('exportThumbsBtn');
 const driveBtn = document.getElementById('driveBtn');
 const clearSavedBtn = document.getElementById('clearSavedBtn');
+const onboardingOverlay = document.getElementById('onboardingOverlay');
+const onboardingStepChoose = document.getElementById('onboardingStepChoose');
+const onboardingStepName = document.getElementById('onboardingStepName');
+const characterGrid = document.getElementById('characterGrid');
+const onboardingChosen = document.getElementById('onboardingChosen');
+const characterNameInput = document.getElementById('characterNameInput');
+const onboardingBackBtn = document.getElementById('onboardingBackBtn');
+const onboardingFinishBtn = document.getElementById('onboardingFinishBtn');
+const heroCharacterSlot = document.getElementById('heroCharacterSlot');
+const heroCharacterImg = document.getElementById('heroCharacterImg');
+const heroCopy = document.getElementById('heroCopy');
+const editProfileBtn = document.getElementById('editProfileBtn');
 
 let categories = [];
 let businessPurposes = {};
@@ -27,6 +39,14 @@ const uploadPreviewUrls = new Map();
 let toastTimer = null;
 let toastActionHandler = null;
 let lastParseAction = null; // remembered so the user can retry the last parse
+
+// --- Phase 2-2: profile / onboarding state ---
+const presets = window.AcornPresets || [];
+const PRESET_VERSION = window.AcornPresetVersion || 1;
+const profileStore = window.AcornProfile || null;
+const DEFAULT_CHARACTER_IMAGE = '/assets/duck-fallback.svg';
+let masterCategories = [];   // original category order (reordering derives from this)
+let selectedPreset = null;   // currently highlighted preset during onboarding
 
 // Lightweight stage logging so failures are traceable in the browser console.
 function log(stage, ...args) {
@@ -228,8 +248,20 @@ async function init() {
     businessPurposes = {};
   }
 
+  // Phase 2-2: apply saved profile (reorder categories + personalize hero),
+  // or show onboarding on first launch. Receipts restore independently below.
+  masterCategories = categories.slice();
+  const profile = profileStore ? profileStore.get() : null;
+  if (profile) {
+    applyProfile(profile);
+  }
+
   await restoreReceipts();
   renderSelectedFiles();
+
+  if (!profile) {
+    showOnboarding(false);
+  }
 }
 
 function defaultBusinessPurpose(category) {
@@ -387,10 +419,10 @@ function buildCategoryOptions(selected) {
 function buildEmptyState() {
   return `
     <article class="empty-state-card">
-      <div class="empty-state-squirrel" aria-hidden="true"></div>
+      <svg class="duck duck-empty" aria-hidden="true"><use href="#duck-mascot"/></svg>
       <div>
         <p class="empty-state-label">No receipts yet</p>
-        <p class="empty-state-copy">Upload images or paste OCR text to start building your warm review list.</p>
+        <p class="empty-state-copy">Upload images to start building your receipt list.</p>
       </div>
     </article>
   `;
@@ -1012,6 +1044,140 @@ driveBtn.addEventListener('click', async () => {
     hideLoading();
   }
 });
+
+// --- Phase 2-2: profession/character profile + onboarding -------------------
+function findPreset(id) {
+  return presets.find((p) => p.id === id) || null;
+}
+
+// Reorder the category dropdown so the profile's priority categories come first.
+// Never locks/removes categories; derives from masterCategories (idempotent).
+function reorderCategoriesFor(preset) {
+  if (!masterCategories.length) return;
+  const priority = (preset && preset.priorityCategories) || [];
+  if (!priority.length) { categories = masterCategories.slice(); return; }
+  const prioritySet = new Set(priority);
+  const top = [];
+  priority.forEach((value) => {
+    const found = masterCategories.find((c) => c.value === value);
+    if (found) top.push(found);
+  });
+  const rest = masterCategories.filter((c) => !prioritySet.has(c.value));
+  categories = [...top, ...rest];
+}
+
+function applyImageWithFallback(img, src) {
+  if (!img) return;
+  img.onerror = () => { img.onerror = null; img.src = DEFAULT_CHARACTER_IMAGE; };
+  img.src = src || DEFAULT_CHARACTER_IMAGE;
+}
+
+function personalizeHero(profile) {
+  const preset = findPreset(profile.professionId);
+  applyImageWithFallback(heroCharacterImg, preset && preset.image);
+  if (heroCharacterImg) heroCharacterImg.alt = (preset && preset.label) || 'Acorn helper';
+  if (heroCharacterSlot) heroCharacterSlot.classList.remove('hidden');
+  if (heroCopy) heroCopy.textContent = `${profile.characterName} is helping you turn receipts into tax-ready records.`;
+  if (editProfileBtn) editProfileBtn.classList.remove('hidden');
+}
+
+function applyProfile(profile) {
+  if (!profile) return;
+  reorderCategoriesFor(findPreset(profile.professionId));
+  personalizeHero(profile);
+}
+
+function renderCharacterGrid(selectedId) {
+  if (!characterGrid) return;
+  characterGrid.innerHTML = presets.map((p) => `
+    <button class="character-card ${p.id === selectedId ? 'is-selected' : ''}" type="button" data-preset-id="${escapeHtml(p.id)}">
+      <img class="character-card-img" src="${escapeHtml(p.image)}" alt="" data-fallback="${DEFAULT_CHARACTER_IMAGE}" />
+      <span class="character-card-label">${escapeHtml(p.label)}</span>
+    </button>
+  `).join('');
+  characterGrid.querySelectorAll('.character-card-img').forEach((img) => {
+    img.onerror = () => { img.onerror = null; img.src = img.dataset.fallback; };
+  });
+}
+
+function showOnboarding(isEdit) {
+  if (!onboardingOverlay) return;
+  const current = isEdit && profileStore ? profileStore.get() : null;
+  selectedPreset = current ? findPreset(current.professionId) : null;
+  renderCharacterGrid(selectedPreset ? selectedPreset.id : null);
+  onboardingStepChoose.classList.remove('hidden');
+  onboardingStepName.classList.add('hidden');
+  onboardingOverlay.classList.remove('hidden');
+  onboardingOverlay.setAttribute('aria-hidden', 'false');
+}
+
+function hideOnboarding() {
+  if (!onboardingOverlay) return;
+  onboardingOverlay.classList.add('hidden');
+  onboardingOverlay.setAttribute('aria-hidden', 'true');
+}
+
+function goToNameStep(preset) {
+  selectedPreset = preset;
+  const existing = profileStore ? profileStore.get() : null;
+  const prefill = (existing && existing.characterId === preset.characterId && existing.characterName)
+    ? existing.characterName
+    : (preset.defaultCharacterName || 'Acorn');
+  characterNameInput.value = prefill;
+  onboardingChosen.innerHTML = `
+    <img class="onboarding-chosen-img" src="${escapeHtml(preset.image)}" alt="" data-fallback="${DEFAULT_CHARACTER_IMAGE}" />
+    <span>${escapeHtml(preset.label)}</span>`;
+  const chosenImg = onboardingChosen.querySelector('.onboarding-chosen-img');
+  if (chosenImg) chosenImg.onerror = () => { chosenImg.onerror = null; chosenImg.src = chosenImg.dataset.fallback; };
+  onboardingStepChoose.classList.add('hidden');
+  onboardingStepName.classList.remove('hidden');
+  characterNameInput.focus();
+}
+
+function finishOnboarding() {
+  if (!selectedPreset) return;
+  const name = String(characterNameInput.value || '').trim() || selectedPreset.defaultCharacterName || 'Acorn';
+  const profile = {
+    professionId: selectedPreset.id,
+    professionLabel: selectedPreset.label,
+    characterId: selectedPreset.characterId,
+    characterName: name,
+    completedAt: nowStamp(),
+    presetVersion: PRESET_VERSION
+  };
+  if (profileStore) profileStore.save(profile);
+  hideOnboarding();
+  applyProfile(profile);
+  renderRows(); // re-render so dropdowns reflect reordered categories
+  log('profile', `saved ${profile.professionId} (${profile.characterName})`);
+  showToast(`${profile.characterName} 준비 완료!`);
+}
+
+if (characterGrid) {
+  characterGrid.addEventListener('click', (event) => {
+    const card = event.target.closest('[data-preset-id]');
+    if (!card) return;
+    const preset = findPreset(card.dataset.presetId);
+    if (preset) goToNameStep(preset);
+  });
+}
+if (onboardingBackBtn) {
+  onboardingBackBtn.addEventListener('click', () => {
+    onboardingStepName.classList.add('hidden');
+    onboardingStepChoose.classList.remove('hidden');
+  });
+}
+if (onboardingFinishBtn) {
+  onboardingFinishBtn.addEventListener('click', finishOnboarding);
+}
+if (characterNameInput) {
+  characterNameInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') finishOnboarding();
+  });
+}
+if (editProfileBtn) {
+  editProfileBtn.addEventListener('click', () => showOnboarding(true));
+}
 
 if (clearSavedBtn) {
   clearSavedBtn.addEventListener('click', async () => {

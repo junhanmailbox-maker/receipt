@@ -18,6 +18,10 @@ tools/
 # macOS text clipping junk
 *.textClipping
 
+# Local backups
+*.bak
+*.bak-*
+
 # Secrets — never commit
 .env
 .env.*

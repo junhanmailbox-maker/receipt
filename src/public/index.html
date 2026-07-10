@@ -3,33 +3,49 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#a56b38" />
-    <title>Acorn Ledger</title>
+    <meta name="theme-color" content="#ffcf33" />
+    <title>Ducky Ledger</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/assets/icon-192.png" />
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <symbol id="duck-mascot" viewBox="0 0 50 50">
+        <ellipse cx="22" cy="33" rx="17" ry="12" fill="#ffffff" stroke="#1a1a1a" stroke-width="2.5"/>
+        <circle cx="33" cy="18" r="10" fill="#ffffff" stroke="#1a1a1a" stroke-width="2.5"/>
+        <path d="M42 15 h5 a2.5 2.5 0 0 1 0 5 h-5 z" fill="#ffcf33" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round"/>
+        <circle cx="34" cy="15" r="2" fill="#1a1a1a"/>
+        <path d="M13 31 q9 6 18 0" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linecap="round"/>
+        <path d="M16 44 l4 4 M24 44 l4 4" stroke="#ffcf33" stroke-width="3" stroke-linecap="round"/>
+      </symbol>
+    </svg>
+
     <div class="splash" id="splash">
       <div class="squirrel-wrap">
         <div class="speech">hello</div>
-        <div class="squirrel-sprite splash-sprite" aria-hidden="true"></div>
+        <svg class="duck duck-splash" aria-hidden="true"><use href="#duck-mascot"/></svg>
       </div>
       <p>Preparing your receipt studio…</p>
     </div>
 
     <div class="app-shell hidden" id="appShell">
       <header class="hero-card">
-        <div class="hero-copy-block">
-          <p class="eyebrow">ARTIST EXPENSE INPUT</p>
-          <h1>Acorn Ledger</h1>
-          <p class="hero-copy">Snap receipts. Parse faster. Clean up later.</p>
+        <div class="hero-character-slot hidden" id="heroCharacterSlot">
+          <img id="heroCharacterImg" class="hero-character-img" alt="" />
         </div>
-        <div class="spinner-block">
-          <div class="acorn-spinner" aria-label="loading icon"></div>
+        <div class="hero-copy-block">
+          <p class="eyebrow">EXPENSE HELPER</p>
+          <h1>Ducky Ledger</h1>
+          <p class="hero-copy" id="heroCopy">Snap receipts. Parse faster. Clean up later.</p>
+        </div>
+        <button class="hero-edit-btn hidden" id="editProfileBtn" type="button">Edit profile</button>
+        <div class="hero-duck-block">
+          <svg class="duck duck-hero" aria-hidden="true"><use href="#duck-mascot"/></svg>
         </div>
       </header>
 
@@ -44,6 +60,7 @@
           </div>
           <label class="upload-zone">
             <input type="file" id="receiptFiles" multiple accept="image/*,.txt,.jpeg,.jpg,.png,.webp" />
+            <span class="upload-icon" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg></span>
             <span>Choose receipt images</span>
             <small>We'll read receipt images automatically.</small>
           </label>
@@ -86,7 +103,7 @@
       </main>
 
       <button class="camera-fab" type="button" aria-label="Take photo">
-        <span class="camera-squirrel" aria-hidden="true"></span>
+        <svg class="duck duck-fab" aria-hidden="true"><use href="#duck-mascot"/></svg>
       </button>
       <input
         type="file"
@@ -113,7 +130,28 @@
       </div>
     </div>
 
+    <div class="onboarding-overlay hidden" id="onboardingOverlay" aria-hidden="true">
+      <div class="onboarding-card">
+        <section class="onboarding-step" id="onboardingStepChoose">
+          <h2 class="onboarding-title">Choose your Acorn helper</h2>
+          <p class="onboarding-sub">Pick the one that matches your work.</p>
+          <div class="character-grid" id="characterGrid"></div>
+        </section>
+        <section class="onboarding-step hidden" id="onboardingStepName">
+          <div class="onboarding-chosen" id="onboardingChosen"></div>
+          <h2 class="onboarding-title">Name your Acorn helper</h2>
+          <input type="text" id="characterNameInput" class="onboarding-input" maxlength="24" placeholder="Acorn" />
+          <div class="onboarding-actions">
+            <button class="secondary-btn" id="onboardingBackBtn" type="button">Back</button>
+            <button class="primary-btn" id="onboardingFinishBtn" type="button">Save &amp; continue</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <script src="/storage.js"></script>
+    <script src="/presets.js"></script>
+    <script src="/profile.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
