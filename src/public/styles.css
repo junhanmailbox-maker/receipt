@@ -1523,3 +1523,21 @@ body { background: var(--white); }
   border-radius: 28px;
 }
 
+/* Blinking-eye overlay. Sits exactly over the banner (same box + aspect as the
+   image), so the SVG's 1500x600 viewBox maps 1:1 onto the rendered pixels. */
+.hero-eye {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;    /* purely visual — never intercepts taps */
+}
+.hero-eye [data-eyewhite] { transition: ry 60ms ease; }
+.hero-eye [data-pupil],
+.hero-eye [data-highlight] { transition: opacity 70ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .hero-eye [data-eyewhite],
+  .hero-eye [data-pupil],
+  .hero-eye [data-highlight] { transition: none; }
+}
+

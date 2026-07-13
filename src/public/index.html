@@ -36,6 +36,15 @@
     <div class="app-shell hidden" id="appShell">
       <header class="hero-card hero-image-card">
         <img class="hero-image" src="/assets/hero.png" alt="Ducky Ledger — receipt expense helper" />
+        <!-- Blinking-eye overlay for the banner duck. viewBox matches hero.png's
+             intrinsic pixels (1500x600) so eye coords map 1:1 and scale with the image.
+             The cover ellipse (face color) hides the baked-in eye so the blink is visible. -->
+        <svg class="hero-eye" viewBox="0 0 1500 600" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">
+          <ellipse class="hero-eye-cover" cx="1010.5" cy="266.5" rx="10" ry="14" fill="#fefcf5" />
+          <ellipse data-eyewhite cx="1010.5" cy="266.5" rx="8" ry="13" fill="#1a1a1a" />
+          <ellipse data-pupil cx="1010.5" cy="268" rx="4.5" ry="8" fill="#111111" />
+          <circle data-highlight cx="1013.5" cy="260" r="2.4" fill="#ffffff" />
+        </svg>
         <button class="hero-edit-btn hidden" id="editProfileBtn" type="button">Edit profile</button>
       </header>
 
@@ -142,6 +151,7 @@
     <script src="/storage.js"></script>
     <script src="/presets.js"></script>
     <script src="/profile.js"></script>
+    <script src="/hero-eye.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
