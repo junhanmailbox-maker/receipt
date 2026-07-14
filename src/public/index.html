@@ -7,7 +7,7 @@
     <title>Ducky Ledger</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/assets/icon-192.png" />
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png" />
@@ -26,11 +26,8 @@
     </svg>
 
     <div class="splash" id="splash">
-      <div class="squirrel-wrap">
-        <div class="speech">hello</div>
-        <svg class="duck duck-splash" aria-hidden="true"><use href="#duck-mascot"/></svg>
-      </div>
-      <p>Preparing your receipt studio…</p>
+      <img class="splash-arena" src="/assets/loading.webp" alt="Loading Ducky Ledger" />
+      <p class="splash-caption">Preparing your receipt studio…</p>
     </div>
 
     <div class="app-shell hidden" id="appShell">
@@ -55,15 +52,15 @@
               <p class="section-label">Batch input</p>
               <h2>Upload receipts</h2>
             </div>
-            <button class="secondary-btn" id="parseFilesBtn">Read receipts</button>
+            <button class="secondary-btn hidden" id="parseFilesBtn">Read receipts</button>
           </div>
           <label class="upload-zone">
             <input type="file" id="receiptFiles" multiple accept="image/*,.txt,.jpeg,.jpg,.png,.webp" />
             <span class="upload-icon" aria-hidden="true"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/></svg></span>
-            <span>Choose receipt images</span>
-            <small>We'll read receipt images automatically.</small>
+            <span id="uploadZoneText">Choose receipt images</span>
+            <small>We'll read receipt images automatically. On mobile you can take a photo.</small>
           </label>
-          <div class="upload-selection" id="uploadSelection" aria-live="polite">
+          <div class="upload-selection hidden" id="uploadSelection" aria-live="polite">
             <div class="upload-selection-head">
               <div class="upload-selection-meta">
                 <span class="upload-count-badge" id="uploadCountBadge">No files selected</span>
@@ -75,7 +72,7 @@
           </div>
         </section>
 
-        <section class="card preview-card">
+        <section class="card preview-card hidden" id="previewCard">
           <div class="section-head">
             <div>
               <p class="section-label">Review</p>
@@ -84,8 +81,8 @@
             <div class="actions">
               <button class="secondary-btn" id="exportBtn">Export Excel</button>
               <button class="secondary-btn" id="exportThumbsBtn">Export with images</button>
-              <button class="primary-btn" id="driveBtn">Google Drive</button>
-              <button class="secondary-btn subtle-btn" id="clearSavedBtn" type="button">Clear saved receipts</button>
+              <button class="secondary-btn" id="driveBtn">Google Drive</button>
+              <button class="secondary-btn subtle-btn hidden" id="clearSavedBtn" type="button">Clear saved receipts</button>
             </div>
           </div>
 
@@ -102,7 +99,12 @@
       </main>
 
       <button class="camera-fab" type="button" aria-label="Take photo">
-        <svg class="duck duck-fab" aria-hidden="true"><use href="#duck-mascot"/></svg>
+        <svg class="camera-glyph" viewBox="0 3 48 48" aria-hidden="true" focusable="false">
+          <path d="M10 18 H17 L20 13 H28 L31 18 H38 A4 4 0 0 1 42 22 V37 A4 4 0 0 1 38 41 H10 A4 4 0 0 1 6 37 V22 A4 4 0 0 1 10 18 Z" fill="#ffffff" stroke="#1a1a1a" stroke-width="2.5" stroke-linejoin="round"/>
+          <circle cx="24" cy="30" r="8" fill="#ffffff" stroke="#1a1a1a" stroke-width="2.5"/>
+          <circle cx="24" cy="30" r="3.6" fill="#1a1a1a"/>
+          <circle cx="37" cy="23" r="1.7" fill="#1a1a1a"/>
+        </svg>
       </button>
       <input
         type="file"
@@ -116,9 +118,13 @@
     </div>
 
     <div class="loading-overlay hidden" id="loadingOverlay">
-      <div class="loading-card">
-        <div class="acorn-spinner large"></div>
-        <p id="loadingText">Parsing receipts…</p>
+      <div class="loading-card quack-card">
+        <div class="quack-canvas-wrap">
+          <canvas id="quackCanvas" class="quack-canvas" aria-label="Quack is reading your receipts"></canvas>
+        </div>
+        <p class="quack-title" id="loadingText">Reading receipts…</p>
+        <p class="quack-helper">Quack is sorting your receipt details.</p>
+        <div class="quack-bar" aria-hidden="true"><span class="quack-bar-fill"></span></div>
       </div>
     </div>
 
@@ -132,9 +138,25 @@
     <div class="onboarding-overlay hidden" id="onboardingOverlay" aria-hidden="true">
       <div class="onboarding-card">
         <section class="onboarding-step" id="onboardingStepChoose">
-          <h2 class="onboarding-title">Choose your Acorn helper</h2>
-          <p class="onboarding-sub">Pick the one that matches your work.</p>
-          <div class="character-grid" id="characterGrid"></div>
+          <h2 class="onboarding-title">Choose your helper</h2>
+          <p class="onboarding-sub">Swipe to pick the one that fits your work.</p>
+
+          <div class="dux-carousel-wrap">
+            <button class="dux-arrow dux-arrow-prev" id="carouselPrev" type="button" aria-label="Previous helper">&#8249;</button>
+            <div class="dux-carousel" id="characterGrid" role="listbox" aria-label="Profession helpers" tabindex="0"></div>
+            <button class="dux-arrow dux-arrow-next" id="carouselNext" type="button" aria-label="Next helper">&#8250;</button>
+          </div>
+
+          <div class="dux-caption">
+            <p class="dux-caption-name" id="carouselName"></p>
+            <p class="dux-caption-desc" id="carouselDesc"></p>
+          </div>
+
+          <div class="dux-dots" id="carouselDots" aria-hidden="true"></div>
+
+          <div class="onboarding-actions dux-choose-actions">
+            <button class="primary-btn" id="carouselNextBtn" type="button">Next</button>
+          </div>
         </section>
         <section class="onboarding-step hidden" id="onboardingStepName">
           <div class="onboarding-chosen" id="onboardingChosen"></div>
@@ -152,6 +174,7 @@
     <script src="/presets.js"></script>
     <script src="/profile.js"></script>
     <script src="/hero-eye.js"></script>
+    <script src="/quack-loader.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

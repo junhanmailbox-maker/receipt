@@ -14,6 +14,9 @@ const statusToast = document.getElementById('statusToast');
 const toastMessage = document.getElementById('toastMessage');
 const toastActionBtn = document.getElementById('toastActionBtn');
 const previewBody = document.getElementById('previewBody');
+const previewCard = document.getElementById('previewCard');
+const uploadSelection = document.getElementById('uploadSelection');
+const uploadZoneText = document.getElementById('uploadZoneText');
 const exportBtn = document.getElementById('exportBtn');
 const exportThumbsBtn = document.getElementById('exportThumbsBtn');
 const driveBtn = document.getElementById('driveBtn');
@@ -22,6 +25,12 @@ const onboardingOverlay = document.getElementById('onboardingOverlay');
 const onboardingStepChoose = document.getElementById('onboardingStepChoose');
 const onboardingStepName = document.getElementById('onboardingStepName');
 const characterGrid = document.getElementById('characterGrid');
+const carouselPrev = document.getElementById('carouselPrev');
+const carouselNext = document.getElementById('carouselNext');
+const carouselDots = document.getElementById('carouselDots');
+const carouselName = document.getElementById('carouselName');
+const carouselDesc = document.getElementById('carouselDesc');
+const carouselNextBtn = document.getElementById('carouselNextBtn');
 const onboardingChosen = document.getElementById('onboardingChosen');
 const characterNameInput = document.getElementById('characterNameInput');
 const onboardingBackBtn = document.getElementById('onboardingBackBtn');
@@ -39,6 +48,7 @@ const uploadPreviewUrls = new Map();
 let toastTimer = null;
 let toastActionHandler = null;
 let lastParseAction = null; // remembered so the user can retry the last parse
+let isProcessing = false;   // true while a parse request is in flight
 
 // --- Phase 2-2: profile / onboarding state ---
 const presets = window.AcornPresets || [];
@@ -47,6 +57,8 @@ const profileStore = window.AcornProfile || null;
 const DEFAULT_CHARACTER_IMAGE = '/assets/duck-fallback.svg';
 let masterCategories = [];   // original category order (reordering derives from this)
 let selectedPreset = null;   // currently highlighted preset during onboarding
+let carouselIndex = 0;       // centered card in the onboarding carousel
+let activeProfilePreset = null; // the saved profile's preset (drives purpose overrides)
 
 // Lightweight stage logging so failures are traceable in the browser console.
 function log(stage, ...args) {
@@ -264,8 +276,22 @@ async function init() {
   }
 }
 
+// Profession-aware: use the active profile preset's override sentence for this
+// category if it has one, otherwise fall back to the universal default.
 function defaultBusinessPurpose(category) {
-  return businessPurposes[category] || businessPurposes.Uncategorized || '';
+  const override = activeProfilePreset
+    && activeProfilePreset.businessPurposes
+    && activeProfilePreset.businessPurposes[category];
+  return override || businessPurposes[category] || businessPurposes.Uncategorized || '';
+}
+
+// A purpose is "auto-generated" (safe to overwrite on category change) if it is
+// blank, a universal default, or ANY profession's override sentence. This keeps
+// manual edits sticky while letting profession defaults re-fill on category change.
+function isKnownDefaultPurpose(text) {
+  if (!text) return true;
+  if (Object.values(businessPurposes).includes(text)) return true;
+  return presets.some((p) => p.businessPurposes && Object.values(p.businessPurposes).includes(text));
 }
 
 // Overwrite the purpose only if it's blank or still a known default sentence
@@ -274,7 +300,7 @@ function maybeAutofillPurpose(index) {
   const row = rows[index];
   if (!row) return;
   const current = String(row.businessPurpose || '').trim();
-  const untouched = current === '' || Object.values(businessPurposes).includes(current);
+  const untouched = isKnownDefaultPurpose(current);
   if (!untouched) return;
   row.businessPurpose = defaultBusinessPurpose(row.category);
   const card = previewBody.querySelector(`[data-card-index="${index}"]`);
@@ -285,9 +311,11 @@ function maybeAutofillPurpose(index) {
 function showLoading(message) {
   loadingText.textContent = message;
   loadingOverlay.classList.remove('hidden');
+  if (window.QuackLoader) window.QuackLoader.start();
 }
 
 function hideLoading() {
+  if (window.QuackLoader) window.QuackLoader.stop();
   loadingOverlay.classList.add('hidden');
 }
 
@@ -352,7 +380,7 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
   const files = Array.from(fileList || []).filter(Boolean);
   const { append = false, source = 'files' } = options;
 
-  if (!files.length) return;
+  if (!files.length) return false;
 
   const formData = new FormData();
   files.forEach((file) => formData.append('receipts', file));
@@ -365,6 +393,8 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
     showToast('영수증 읽는 중...', { persistent: true });
   }
   showLoading(loadingMessage);
+  isProcessing = true;
+  updateUIState();
   log('parse-files', `uploading ${files.length} file(s)`);
 
   try {
@@ -394,6 +424,7 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
     } else if (source === 'camera') {
       promptNextCameraCapture();
     }
+    return true;
   } catch (error) {
     logError('parse-files', error);
     showToast(error.message || '영수증을 읽지 못했어요.', {
@@ -401,11 +432,14 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
       persistent: true,
       onAction: () => retryLastParse()
     });
+    return false;
   } finally {
     if (source === 'camera') {
       cameraFab.classList.remove('is-busy');
     }
+    isProcessing = false;
     hideLoading();
+    updateUIState();
   }
 }
 
@@ -564,6 +598,40 @@ function getPreviewForSource(sourceName) {
   return file ? uploadPreviewUrls.get(file) || '' : '';
 }
 
+function toggleHidden(el, hide) {
+  if (el) el.classList.toggle('hidden', hide);
+}
+
+// Progressive disclosure — single source of truth for what's visible, driven by
+// selectedUploadFiles.length, rows.length, saved rows, and the processing flag.
+// Frontend visibility/state only; touches no OCR/parse/export/Drive/storage logic.
+function updateUIState() {
+  const hasFiles = selectedUploadFiles.length > 0;
+  const hasRows = rows.length > 0;
+  const hasSaved = !!storage && rows.some((row) => row && !row._error);
+
+  // Upload card: the selection summary + "Read receipts" appear only once files exist.
+  toggleHidden(uploadSelection, !hasFiles);
+  toggleHidden(parseFilesBtn, !hasFiles);
+
+  // Upload zone reframes as "add more" once receipts exist.
+  if (uploadZoneText) uploadZoneText.textContent = hasRows ? 'Add more receipts' : 'Choose receipt images';
+
+  // Receipts review section (with export/Drive) appears only when receipts exist.
+  toggleHidden(previewCard, !hasRows);
+
+  // Destructive "Clear saved" is subtle and only shown when there are saved receipts.
+  toggleHidden(clearSavedBtn, !hasSaved);
+
+  // Floating duck (take photo) is always available — a persistent quick-capture
+  // shortcut shown from the very first load.
+
+  // Exactly one dominant yellow action per state:
+  //   files selected -> Read receipts | else receipts exist -> Export Excel
+  parseFilesBtn.classList.toggle('is-ready', hasFiles && !isProcessing);
+  exportBtn.classList.toggle('is-ready', hasRows && !hasFiles);
+}
+
 function renderSelectedFiles() {
   const files = selectedUploadFiles;
 
@@ -576,12 +644,13 @@ function renderSelectedFiles() {
     parseFilesBtn.classList.remove('is-ready');
     parseFilesBtn.setAttribute('aria-disabled', 'true');
     clearAllUploadsBtn.classList.add('hidden');
+    updateUIState();
     return;
   }
 
   uploadCountBadge.textContent = `${files.length} file${files.length > 1 ? 's' : ''} ready`;
-  uploadSelectionCopy.textContent = 'Everything is ready. Tap the highlighted parse button to turn these into receipt cards.';
-  parseFilesBtn.textContent = files.length > 1 ? `Parse ${files.length} files` : 'Parse 1 file';
+  uploadSelectionCopy.textContent = 'Ready. Tap “Read receipts” to turn these into receipt cards.';
+  parseFilesBtn.textContent = files.length > 1 ? `Read ${files.length} receipts` : 'Read receipt';
   parseFilesBtn.disabled = false;
   parseFilesBtn.classList.add('is-ready');
   parseFilesBtn.setAttribute('aria-disabled', 'false');
@@ -596,6 +665,7 @@ function renderSelectedFiles() {
       <button class="upload-file-remove" type="button" data-remove-upload-index="${index}" aria-label="Remove ${escapeHtml(file.name)}">Remove</button>
     </article>
   `).join('');
+  updateUIState();
 }
 
 function removeSelectedUploadFile(index) {
@@ -658,6 +728,7 @@ function updateReceiptCard(index) {
 function renderRows() {
   if (!rows.length) {
     previewBody.innerHTML = buildEmptyState();
+    updateUIState();
     return;
   }
 
@@ -773,6 +844,7 @@ function renderRows() {
       </article>
     `;
   }).join('');
+  updateUIState();
 }
 
 function escapeHtml(text) {
@@ -874,8 +946,14 @@ parseFilesBtn.addEventListener('click', async () => {
   hideToast();
   if (!selectedUploadFiles.length) return;
   parseFilesBtn.classList.remove('is-ready');
-  await parseReceiptFiles(selectedUploadFiles, 'Reading receipt files…');
-  renderSelectedFiles();
+  const ok = await parseReceiptFiles(selectedUploadFiles, 'Reading receipts…');
+  // On success the files have become receipt cards — clear the selection so the
+  // state advances cleanly to "receipts exist" (Export becomes the primary CTA).
+  if (ok) {
+    setSelectedUploadFiles([]);
+  } else {
+    renderSelectedFiles();
+  }
 });
 
 cameraFab.addEventListener('pointerdown', () => {
@@ -1083,21 +1161,84 @@ function personalizeHero(profile) {
 
 function applyProfile(profile) {
   if (!profile) return;
-  reorderCategoriesFor(findPreset(profile.professionId));
+  activeProfilePreset = findPreset(profile.professionId);
+  reorderCategoriesFor(activeProfilePreset);
   personalizeHero(profile);
 }
 
+// --- Onboarding carousel (swipe/scroll-snap card picker) --------------------
+// Renders the presets as a horizontal, center-snapping carousel. Selection is
+// whichever card is centered; the "Next" button advances to the name step with
+// that preset — the downstream save logic (professionId/Label/characterId) is
+// unchanged.
 function renderCharacterGrid(selectedId) {
   if (!characterGrid) return;
-  characterGrid.innerHTML = presets.map((p) => `
-    <button class="character-card ${p.id === selectedId ? 'is-selected' : ''}" type="button" data-preset-id="${escapeHtml(p.id)}">
-      <img class="character-card-img" src="${escapeHtml(p.image)}" alt="" data-fallback="${DEFAULT_CHARACTER_IMAGE}" />
-      <span class="character-card-label">${escapeHtml(p.label)}</span>
+  characterGrid.innerHTML = presets.map((p, i) => `
+    <button class="dux-card" type="button" role="option" data-preset-id="${escapeHtml(p.id)}" data-index="${i}" aria-label="${escapeHtml(p.label)}">
+      <img class="dux-card-img" src="${escapeHtml(p.image)}" alt="" data-fallback="${DEFAULT_CHARACTER_IMAGE}" />
+      <span class="dux-card-label">${escapeHtml(p.label)}</span>
     </button>
   `).join('');
-  characterGrid.querySelectorAll('.character-card-img').forEach((img) => {
+  characterGrid.querySelectorAll('.dux-card-img').forEach((img) => {
     img.onerror = () => { img.onerror = null; img.src = img.dataset.fallback; };
   });
+  if (carouselDots) {
+    carouselDots.innerHTML = presets.map((p, i) => `
+      <button class="dux-dot" type="button" data-dot="${i}" aria-label="${escapeHtml(p.label)}"></button>
+    `).join('');
+  }
+
+  const startIndex = selectedId
+    ? Math.max(0, presets.findIndex((p) => p.id === selectedId))
+    : 0;
+  setActiveCard(startIndex);
+  // Center after the overlay has laid out (needs a real clientWidth).
+  requestAnimationFrame(() => centerCard(startIndex, false));
+}
+
+function centerCard(index, smooth) {
+  if (!characterGrid) return;
+  index = Math.max(0, Math.min(presets.length - 1, index));
+  const card = characterGrid.children[index];
+  if (!card) return;
+  if (characterGrid.clientWidth === 0) {           // not laid out yet — retry
+    requestAnimationFrame(() => centerCard(index, smooth));
+    return;
+  }
+  const target = card.offsetLeft - (characterGrid.clientWidth - card.clientWidth) / 2;
+  characterGrid.scrollTo({ left: target, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+function setActiveCard(index) {
+  if (!presets.length) return;
+  carouselIndex = Math.max(0, Math.min(presets.length - 1, index));
+  selectedPreset = presets[carouselIndex] || null;
+
+  if (characterGrid) {
+    Array.from(characterGrid.children).forEach((c, i) => c.classList.toggle('is-selected', i === carouselIndex));
+  }
+  if (carouselDots) {
+    Array.from(carouselDots.children).forEach((d, i) => d.classList.toggle('is-active', i === carouselIndex));
+  }
+  if (carouselName) carouselName.textContent = selectedPreset ? selectedPreset.label : '';
+  if (carouselDesc) carouselDesc.textContent = selectedPreset ? (selectedPreset.description || '') : '';
+  if (carouselNextBtn) carouselNextBtn.disabled = !selectedPreset;
+  if (carouselPrev) carouselPrev.disabled = carouselIndex === 0;
+  if (carouselNext) carouselNext.disabled = carouselIndex === presets.length - 1;
+}
+
+// The card whose centre is nearest the carousel's centre.
+function nearestCardIndex() {
+  if (!characterGrid || !characterGrid.children.length) return carouselIndex;
+  const mid = characterGrid.scrollLeft + characterGrid.clientWidth / 2;
+  let best = 0;
+  let bestDist = Infinity;
+  Array.from(characterGrid.children).forEach((c, i) => {
+    const cc = c.offsetLeft + c.clientWidth / 2;
+    const d = Math.abs(cc - mid);
+    if (d < bestDist) { bestDist = d; best = i; }
+  });
+  return best;
 }
 
 function showOnboarding(isEdit) {
@@ -1154,13 +1295,55 @@ function finishOnboarding() {
 }
 
 if (characterGrid) {
+  // Tapping a card centers it (selection = centered card; "Next" advances).
   characterGrid.addEventListener('click', (event) => {
     const card = event.target.closest('[data-preset-id]');
     if (!card) return;
-    const preset = findPreset(card.dataset.presetId);
-    if (preset) goToNameStep(preset);
+    centerCard(Number(card.dataset.index), true);
+  });
+
+  // Keep the active card / caption / dots in sync as the carousel scrolls
+  // (touch swipe, trackpad, momentum). Throttled to one update per frame.
+  let scrollRaf = null;
+  characterGrid.addEventListener('scroll', () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      const i = nearestCardIndex();
+      if (i !== carouselIndex) setActiveCard(i);
+    });
+  });
+
+  // Left/right arrow keys move between cards when the carousel is focused.
+  characterGrid.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); centerCard(carouselIndex - 1, true); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); centerCard(carouselIndex + 1, true); }
   });
 }
+
+if (carouselPrev) carouselPrev.addEventListener('click', () => centerCard(carouselIndex - 1, true));
+if (carouselNext) carouselNext.addEventListener('click', () => centerCard(carouselIndex + 1, true));
+
+if (carouselDots) {
+  carouselDots.addEventListener('click', (event) => {
+    const dot = event.target.closest('[data-dot]');
+    if (dot) centerCard(Number(dot.dataset.dot), true);
+  });
+}
+
+if (carouselNextBtn) {
+  carouselNextBtn.addEventListener('click', () => {
+    if (selectedPreset) goToNameStep(selectedPreset);
+  });
+}
+
+// Re-center the active card if the viewport size changes while onboarding is open.
+window.addEventListener('resize', () => {
+  if (onboardingOverlay && !onboardingOverlay.classList.contains('hidden')
+      && onboardingStepChoose && !onboardingStepChoose.classList.contains('hidden')) {
+    centerCard(carouselIndex, false);
+  }
+});
 if (onboardingBackBtn) {
   onboardingBackBtn.addEventListener('click', () => {
     onboardingStepName.classList.add('hidden');
