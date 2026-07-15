@@ -9,6 +9,7 @@ const uploadSelectionCopy = document.getElementById('uploadSelectionCopy');
 const uploadFileList = document.getElementById('uploadFileList');
 const clearAllUploadsBtn = document.getElementById('clearAllUploadsBtn');
 const cameraFab = document.querySelector('.camera-fab');
+const takePhotoBtn = document.getElementById('takePhotoBtn');
 const cameraCaptureInput = document.getElementById('cameraCaptureInput');
 const statusToast = document.getElementById('statusToast');
 const toastMessage = document.getElementById('toastMessage');
@@ -16,9 +17,9 @@ const toastActionBtn = document.getElementById('toastActionBtn');
 const previewBody = document.getElementById('previewBody');
 const previewCard = document.getElementById('previewCard');
 const uploadSelection = document.getElementById('uploadSelection');
+const uploadCard = document.getElementById('uploadCard');
 const uploadZoneText = document.getElementById('uploadZoneText');
 const exportBtn = document.getElementById('exportBtn');
-const exportThumbsBtn = document.getElementById('exportThumbsBtn');
 const driveBtn = document.getElementById('driveBtn');
 const clearSavedBtn = document.getElementById('clearSavedBtn');
 const onboardingOverlay = document.getElementById('onboardingOverlay');
@@ -417,6 +418,11 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
     renderRows();
     persistAllRows();
 
+    // Pan the view down to the review results so the user notices the parsed cards.
+    if (previewCard) {
+      requestAnimationFrame(() => previewCard.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+
     const failed = nextRows.filter((row) => row._error).length;
     log('parse-files', `done — ${nextRows.length - failed} ok, ${failed} failed`);
     if (failed > 0) {
@@ -614,8 +620,16 @@ function updateUIState() {
   toggleHidden(uploadSelection, !hasFiles);
   toggleHidden(parseFilesBtn, !hasFiles);
 
+  // Upload card layout: full-width drop zone when empty, two-column (drop zone +
+  // selection summary) once files are selected. Purely a CSS-class toggle driven
+  // by selectedUploadFiles.length — reverts to full-width when the selection clears.
+  if (uploadCard) {
+    uploadCard.classList.toggle('upload-card--has-files', hasFiles);
+    uploadCard.classList.toggle('upload-card--empty', !hasFiles);
+  }
+
   // Upload zone reframes as "add more" once receipts exist.
-  if (uploadZoneText) uploadZoneText.textContent = hasRows ? 'Add more receipts' : 'Choose receipt images';
+  if (uploadZoneText) uploadZoneText.textContent = hasRows ? 'Add more receipts' : 'Drop your receipts here';
 
   // Receipts review section (with export/Drive) appears only when receipts exist.
   toggleHidden(previewCard, !hasRows);
@@ -972,6 +986,13 @@ cameraFab.addEventListener('click', () => {
   cameraCaptureInput.click();
 });
 
+if (takePhotoBtn) {
+  takePhotoBtn.addEventListener('click', () => {
+    hideToast();
+    cameraCaptureInput.click();
+  });
+}
+
 cameraCaptureInput.addEventListener('change', async () => {
   const shouldAppend = rows.length > 0;
   await parseReceiptFiles(
@@ -982,15 +1003,18 @@ cameraCaptureInput.addEventListener('change', async () => {
   cameraCaptureInput.value = '';
 });
 
+// Single Excel export — always includes the receipt images (merged from the old
+// text-only + with-images buttons).
 exportBtn.addEventListener('click', async () => {
   if (!rows.length) return;
   showLoading('Creating Excel file…');
+  log('export', `exporting ${rows.length} rows (with images)`);
   try {
-    const response = await fetch('/api/export/xlsx', {
+    const response = await fetch('/api/export/xlsx-thumbnails', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      // text-only export needs no images — strip thumbnail + _ocrOriginal to keep the payload small
-      body: JSON.stringify({ rows: rows.map(({ thumbnail, _ocrOriginal, ...rest }) => rest) })
+      // keep thumbnail (embedded in the sheet); drop _ocrOriginal (a duplicate thumbnail)
+      body: JSON.stringify({ rows: rows.map(({ _ocrOriginal, ...rest }) => rest) })
     });
     if (!response.ok) {
       const data = await safeParseJsonResponse(response, '엑셀 파일을 만들지 못했어요.');
@@ -1004,36 +1028,7 @@ exportBtn.addEventListener('click', async () => {
     a.click();
     window.URL.revokeObjectURL(url);
   } catch (error) {
-    alert(error.message);
-  } finally {
-    hideLoading();
-  }
-});
-
-exportThumbsBtn.addEventListener('click', async () => {
-  if (!rows.length) return;
-  showLoading('Creating Excel with images…');
-  log('export-thumbnails', `exporting ${rows.length} rows`);
-  try {
-    const response = await fetch('/api/export/xlsx-thumbnails', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      // keep thumbnail (needed for embedding); drop _ocrOriginal (a duplicate thumbnail)
-      body: JSON.stringify({ rows: rows.map(({ _ocrOriginal, ...rest }) => rest) })
-    });
-    if (!response.ok) {
-      const data = await safeParseJsonResponse(response, '이미지 포함 엑셀을 만들지 못했어요.');
-      throw new Error(data.error || '이미지 포함 엑셀을 만들지 못했어요.');
-    }
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'receipts-with-images.xlsx';
-    a.click();
-    window.URL.revokeObjectURL(url);
-  } catch (error) {
-    logError('export-thumbnails', error);
+    logError('export', error);
     showToast(error.message);
   } finally {
     hideLoading();
@@ -1086,41 +1081,10 @@ function connectDriveViaPopup() {
   });
 }
 
-driveBtn.addEventListener('click', async () => {
-  if (!rows.length) return;
-
-  try {
-    const connected = await ensureDriveConnected();
-    if (!connected) {
-      showToast('Google Drive 연결이 취소됐어요.');
-      return;
-    }
-  } catch (error) {
-    logError('drive:connect', error);
-    showToast('Google Drive 연결 상태를 확인하지 못했어요.');
-    return;
-  }
-
-  showLoading('Uploading to Google Drive…');
-  log('drive', 'uploading export');
-  try {
-    const response = await fetch('/api/drive/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows })
-    });
-    const data = await safeParseJsonResponse(response, 'Google Drive 업로드에 실패했어요.');
-    if (!response.ok) {
-      throw new Error(data.error || 'Drive upload failed');
-    }
-    window.open(data.file.webViewLink, '_blank');
-    showToast('Google Drive에 저장했어요.');
-  } catch (error) {
-    logError('drive', error);
-    showToast(error.message);
-  } finally {
-    hideLoading();
-  }
+// Google Drive upload ships in a later update — show a friendly notice for now.
+// (The Drive backend + connect flow above stay in place for when it's enabled.)
+driveBtn.addEventListener('click', () => {
+  showToast('Google Drive는 다음 업데이트에서 사용할 수 있어요.', { duration: 2600 });
 });
 
 // --- Phase 2-2: profession/character profile + onboarding -------------------
@@ -1263,7 +1227,7 @@ function goToNameStep(preset) {
   const existing = profileStore ? profileStore.get() : null;
   const prefill = (existing && existing.characterId === preset.characterId && existing.characterName)
     ? existing.characterName
-    : (preset.defaultCharacterName || 'Acorn');
+    : (preset.defaultCharacterName || 'Ducky');
   characterNameInput.value = prefill;
   onboardingChosen.innerHTML = `
     <img class="onboarding-chosen-img" src="${escapeHtml(preset.image)}" alt="" data-fallback="${DEFAULT_CHARACTER_IMAGE}" />
@@ -1277,7 +1241,7 @@ function goToNameStep(preset) {
 
 function finishOnboarding() {
   if (!selectedPreset) return;
-  const name = String(characterNameInput.value || '').trim() || selectedPreset.defaultCharacterName || 'Acorn';
+  const name = String(characterNameInput.value || '').trim() || selectedPreset.defaultCharacterName || 'Ducky';
   const profile = {
     professionId: selectedPreset.id,
     professionLabel: selectedPreset.label,

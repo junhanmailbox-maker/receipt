@@ -3,7 +3,7 @@
 // The ONLY thing you bump on a release is CACHE_VERSION. Everything else
 // (which files are fresh, when old caches die) follows from it. This removes
 // the old footgun where ?v= query strings had to be hand-synced in 3 places.
-const CACHE_VERSION = 'v25-2026-07-13';
+const CACHE_VERSION = 'v31-2026-07-14';
 const CACHE_NAME = `acorn-ledger-${CACHE_VERSION}`;
 
 // App shell precached for offline. Bare paths (no ?v=) — versioning is handled
@@ -19,6 +19,12 @@ const PRECACHE_URLS = [
   '/hero-eye.js',
   '/quack-loader.js',
   '/assets/loading.webp',
+  '/assets/upload-duck-cloud.png',
+  '/assets/fab-camera.png',
+  '/assets/edit-duck.png',
+  '/assets/label-receipt-duck.png',
+  '/assets/duck-foot.png',
+  '/assets/leaf-sprig.png',
   '/assets/duck-fallback.svg',
   '/manifest.webmanifest',
   '/assets/hero.png',

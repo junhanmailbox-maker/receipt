@@ -6,29 +6,28 @@
     var svg = document.querySelector('.hero-eye');
     if (!svg) return;
 
-    var eyewhite = svg.querySelector('[data-eyewhite]');
-    var pupil = svg.querySelector('[data-pupil]');
-    var highlight = svg.querySelector('[data-highlight]');
-    if (!eyewhite) return;
+    // Supports one OR two eyes — every [data-eyewhite] blinks in sync, every
+    // [data-pupil]/[data-highlight] fades with it.
+    var eyes = Array.prototype.slice.call(svg.querySelectorAll('[data-eyewhite]'));
+    var fades = Array.prototype.slice.call(svg.querySelectorAll('[data-pupil],[data-highlight]'));
+    if (!eyes.length) return;
 
-    // Respect reduced-motion: keep the eye open, never animate.
+    // Respect reduced-motion: keep the eyes open, never animate.
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-    var openRy = eyewhite.getAttribute('ry'); // store original ry (restore target)
+    var openRy = eyes.map(function (e) { return e.getAttribute('ry'); }); // per-eye original ry
     var nextTimer = null;
     var reopenTimer = null;
 
     function close() {
-      eyewhite.setAttribute('ry', '0.8');          // squish eye white vertically
-      if (pupil) pupil.style.opacity = '0';        // pupil/highlight briefly fade out
-      if (highlight) highlight.style.opacity = '0';
-      reopenTimer = setTimeout(open, 130);         // restore after ~130ms
+      eyes.forEach(function (e) { e.setAttribute('ry', '0.8'); });   // squish each eye vertically
+      fades.forEach(function (f) { f.style.opacity = '0'; });        // pupils/highlights fade out
+      reopenTimer = setTimeout(open, 130);                           // restore after ~130ms
     }
 
     function open() {
-      eyewhite.setAttribute('ry', openRy);
-      if (pupil) pupil.style.opacity = '1';
-      if (highlight) highlight.style.opacity = '1';
+      eyes.forEach(function (e, i) { e.setAttribute('ry', openRy[i]); });
+      fades.forEach(function (f) { f.style.opacity = '1'; });
     }
 
     function blink() {

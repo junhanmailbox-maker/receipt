@@ -133,7 +133,7 @@ window.AcornPresets = [
   },
   {
     id: 'general', label: 'General Self-Employed', characterId: 'general',
-    image: '/assets/characters/general.png', defaultCharacterName: 'Acorn',
+    image: '/assets/characters/general.png', defaultCharacterName: 'Ducky',
     description: 'A little bit of everything.',
     priorityCategories: [],
     // Broad, profession-neutral wording that fits any self-employed business.
