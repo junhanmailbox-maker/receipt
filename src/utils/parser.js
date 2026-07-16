@@ -37,7 +37,7 @@ const DATE_PATTERNS = [
 const TOTAL_HINTS = [
   /grand\s*total/i,
   /amount\s*due/i,
-  /^total\b/i,
+  /\btotal\b/i,
   /total\s*usd/i,
   /balance\s*due/i,
   /net\s*amount/i,
@@ -182,11 +182,17 @@ function extractAmount(text) {
   ls.forEach((line, index) => {
     const moneyMatches = [...line.matchAll(/([$€£]?\s?\d+[\d,]*\.\d{2})/g)];
     if (!moneyMatches.length) return;
+    // No positional preference: on real receipts the grand total sits at the
+    // BOTTOM, so an early-line bias wrongly favours the first line item. When
+    // OCR mangles the "total" keyword (e.g. "Total" -> "Tota]") the keyword
+    // bonus is lost, and we fall back to the largest surviving money value
+    // (candidates are tie-broken by value below), which is almost always the
+    // real total on a receipt.
     const score = TOTAL_HINTS.reduce((acc, hint) => acc + (hint.test(line) ? 10 : 0), 0)
       + (/tax/i.test(line) ? -3 : 0)
       + (/subtotal/i.test(line) ? -4 : 0)
-      + (/tip/i.test(line) ? -2 : 0)
-      + Math.max(0, 4 - index * 0.1);
+      + (/tip|gratuity/i.test(line) ? -2 : 0)
+      + (/change|tendered?\b/i.test(line) ? -1 : 0);
 
     for (const match of moneyMatches) {
       const value = parseCurrency(match[1]);
@@ -199,10 +205,18 @@ function extractAmount(text) {
   return candidates[0].value;
 }
 
+// These words head a *label/amount* line ("Receipt #: ...", "Tax 17.94",
+// "VISA **** 2542"), not a business name. We only reject when the keyword is
+// used as a label — i.e. followed by end-of-line or a non-letter (digit, #,
+// :, *, $). A keyword followed by another WORD is a real merchant name
+// ("Tax Helper CPA", "Receipt Test Store", "Order Up Kitchen") and is kept.
+const MERCHANT_LABEL_WORDS = 'receipt|invoice|thank you|order|visa|mastercard|amex|discover|approved|terminal|server|cashier|table|guest|change|subtotal|tax|tip|gratuity|total|balance|payment|card|account|auth|date|time';
+const MERCHANT_LABEL_LINE = new RegExp(`^(?:${MERCHANT_LABEL_WORDS})\\b\\s*(?:$|[^a-zA-Z\\s])`, 'i');
+
 function looksLikeMerchant(line) {
   if (!line) return false;
   if (line.length < 2) return false;
-  if (/^(receipt|invoice|thank you|order|visa|mastercard|approved|terminal|server|cashier|table|guest|change|subtotal|tax|tip|total)\b/i.test(line)) return false;
+  if (MERCHANT_LABEL_LINE.test(line)) return false;
   if (/^\d+$/.test(line)) return false;
   if (/^[#*\-=_]+$/.test(line)) return false;
   return true;
