@@ -189,10 +189,16 @@ function extractAmount(text) {
     // (candidates are tie-broken by value below), which is almost always the
     // real total on a receipt.
     const score = TOTAL_HINTS.reduce((acc, hint) => acc + (hint.test(line) ? 10 : 0), 0)
+      // Policy: record the amount actually PAID, tip included. The final-charge
+      // line ("amount due", "grand total", "total tender/due/charged") is
+      // preferred over a pre-tip "total"; when two total-labelled lines survive
+      // (e.g. "Total 33.22" vs "Total Tender 36.54") the larger value wins via
+      // the value tie-break below, which is the tip-inclusive charge.
+      + (/amount\s*due|balance\s*due|grand\s*total|total\s*(?:tender|due|charged?)/i.test(line) ? 6 : 0)
       + (/tax/i.test(line) ? -3 : 0)
       + (/subtotal/i.test(line) ? -4 : 0)
       + (/tip|gratuity/i.test(line) ? -2 : 0)
-      + (/change|tendered?\b/i.test(line) ? -1 : 0);
+      + (/\bchange\b/i.test(line) ? -3 : 0); // money returned to the customer, never the expense
 
     for (const match of moneyMatches) {
       const value = parseCurrency(match[1]);
@@ -222,10 +228,38 @@ function looksLikeMerchant(line) {
   return true;
 }
 
+// How much a header line reads like a real business name rather than an
+// address, a phone number, or OCR noise from a logo/background. Used to pick
+// the merchant among the top lines instead of blindly taking the first line
+// that passes looksLikeMerchant — on real photos the first line is often a
+// mangled logo/tagline while the real name sits a line or two below.
+function merchantNameScore(line, index) {
+  const letters = (line.match(/[a-zA-Z]/g) || []).length;
+  const digits = (line.match(/\d/g) || []).length;
+  const alphaRatio = letters / Math.max(line.length, 1);
+  const words = line.split(/\s+/).filter(Boolean);
+  // short tokens that aren't plain words (e.g. "=", "8", "x0") read as noise
+  const junkTokens = words.filter((w) => w.length <= 2 && /[^a-zA-Z]/.test(w)).length;
+  return alphaRatio * 6          // mostly-letters looks like a name
+    - digits * 1.5               // digits => address / phone / zip / amount
+    - junkTokens * 0.6           // stray OCR fragments
+    - (/[=_|~]/.test(line) ? 1 : 0) // separator / background artefacts
+    - index * 0.8;               // mild preference for lines near the top
+}
+
 function extractDescription(text) {
-  const ls = lines(text);
-  const merchant = ls.find(looksLikeMerchant) || 'Receipt';
-  return merchant.slice(0, 120);
+  const all = lines(text);
+  // Only the header region can hold the merchant; item lines further down
+  // must never win.
+  const candidates = all.slice(0, 6)
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => looksLikeMerchant(line));
+  if (!candidates.length) {
+    const fallback = all.find(looksLikeMerchant) || 'Receipt';
+    return fallback.slice(0, 120);
+  }
+  candidates.sort((a, b) => merchantNameScore(b.line, b.index) - merchantNameScore(a.line, a.index));
+  return candidates[0].line.slice(0, 120);
 }
 
 function parseReceiptText(text, sourceName = '') {
