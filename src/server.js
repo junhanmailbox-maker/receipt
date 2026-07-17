@@ -5,12 +5,23 @@ const apiRouter = require('./routes/api');
 
 function createApp() {
   const app = express();
+  const publicDir = path.join(__dirname, 'public');
+
+  // Render terminates TLS at the edge and forwards requests to the app over
+  // HTTP. Trust the proxy so req.protocol reflects the original HTTPS request.
+  app.set('trust proxy', 1);
 
   app.use('/api', apiRouter);
-  app.use(express.static(path.join(__dirname, 'public')));
+  // iOS also looks for a root apple-touch-icon when adding a web app to the
+  // Home Screen, so expose the project icon at the conventional path too.
+  app.get('/apple-touch-icon.png', (req, res) => {
+    res.sendFile(path.join(publicDir, 'assets', 'apple-touch-icon.png'));
+  });
+
+  app.use(express.static(publicDir));
 
   app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.sendFile(path.join(publicDir, 'index.html'));
   });
 
   return app;

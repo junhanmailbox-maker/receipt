@@ -50,7 +50,7 @@ function cleanText(text = '') {
   return text
     .replace(/\r/g, '\n')
     .replace(/[|]+/g, ' ')
-    .replace(/[ 	]+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
@@ -167,55 +167,134 @@ function extractDate(text) {
 
 function parseCurrency(value) {
   if (!value) return null;
-  const cleaned = value.replace(/[^\d.,-]/g, '');
+
+  let cleaned = String(value)
+    .replace(/[^\d.,\s-]/g, '')
+    .trim();
   if (!cleaned) return null;
-  // Receipts here use US formatting, so commas are thousands separators — strip them.
-  const normalized = cleaned.replace(/,/g, '');
+
+  cleaned = cleaned.replace(/\s+/g, ' ');
+  if (/^-?\d+\s+\d{2}$/.test(cleaned) && !/[.,]/.test(cleaned)) {
+    cleaned = cleaned.replace(/\s+/, '.');
+  } else {
+    cleaned = cleaned.replace(/\s+/g, '');
+  }
+
+  if (!/[.,]/.test(cleaned)) return null;
+
+  let normalized = cleaned;
+  if (normalized.includes('.') && normalized.includes(',')) {
+    if (normalized.lastIndexOf('.') > normalized.lastIndexOf(',')) {
+      normalized = normalized.replace(/,/g, '');
+    } else {
+      normalized = normalized.replace(/\./g, '').replace(/,/g, '.');
+    }
+  } else if (normalized.includes(',')) {
+    if (/^-?\d+(?:,\d{2})$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, '.');
+    } else {
+      normalized = normalized.replace(/,/g, '');
+    }
+  }
+
   const num = Number.parseFloat(normalized);
   return Number.isFinite(num) ? num.toFixed(2) : null;
+}
+
+function extractLineAmount(line) {
+  if (!line) return null;
+
+  const withoutRates = line.replace(/\b\d+(?:\.\d+)?%\b/g, ' ');
+  const matches = [...withoutRates.matchAll(/-?\$?\s*\d{1,3}(?:[ ,]\d{3})*(?:[., ]\d{2})|-?\$?\s*\d+(?:[., ]\d{2})/g)];
+  if (!matches.length) return null;
+
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const value = parseCurrency(matches[index][0]);
+    if (value) return value;
+  }
+
+  return null;
+}
+
+function findLabeledAmount(ls, pattern) {
+  for (const line of ls) {
+    if (!pattern.test(line)) continue;
+    const value = extractLineAmount(line);
+    if (value) return Number(value);
+  }
+  return null;
+}
+
+function reconcileStructuredAmount(ls) {
+  const subtotal = findLabeledAmount(ls, /subtotal/i);
+  if (subtotal == null) return null;
+
+  const extras = [];
+  const discount = findLabeledAmount(ls, /discount/i);
+  const tax = findLabeledAmount(ls, /tax/i);
+  const tip = findLabeledAmount(ls, /tip|gratuity/i);
+  const serviceFee = findLabeledAmount(ls, /service\s*fee/i);
+
+  if (discount != null) extras.push(-Math.abs(discount));
+  if (tax != null) extras.push(Math.abs(tax));
+  if (tip != null) extras.push(Math.abs(tip));
+  if (serviceFee != null) extras.push(Math.abs(serviceFee));
+  if (!extras.length) return null;
+
+  const total = Math.abs(subtotal) + extras.reduce((sum, item) => sum + item, 0);
+  return {
+    value: total.toFixed(2),
+    score: 8 + (1 + extras.length) * 3,
+    componentCount: 1 + extras.length,
+    raw: '[structured-total]'
+  };
 }
 
 function extractAmount(text) {
   const ls = lines(text);
   const candidates = [];
+  const structured = reconcileStructuredAmount(ls);
 
-  ls.forEach((line, index) => {
-    const moneyMatches = [...line.matchAll(/([$€£]?\s?\d+[\d,]*\.\d{2})/g)];
-    if (!moneyMatches.length) return;
+  if (structured) candidates.push(structured);
+
+  ls.forEach((line) => {
+    const value = extractLineAmount(line);
+    if (!value) return;
+
     // No positional preference: on real receipts the grand total sits at the
-    // BOTTOM, so an early-line bias wrongly favours the first line item. When
-    // OCR mangles the "total" keyword (e.g. "Total" -> "Tota]") the keyword
-    // bonus is lost, and we fall back to the largest surviving money value
-    // (candidates are tie-broken by value below), which is almost always the
-    // real total on a receipt.
+    // bottom, so an early-line bias wrongly favours the first line item.
     const score = TOTAL_HINTS.reduce((acc, hint) => acc + (hint.test(line) ? 10 : 0), 0)
-      // Policy: record the amount actually PAID, tip included. The final-charge
-      // line ("amount due", "grand total", "total tender/due/charged") is
-      // preferred over a pre-tip "total"; when two total-labelled lines survive
-      // (e.g. "Total 33.22" vs "Total Tender 36.54") the larger value wins via
-      // the value tie-break below, which is the tip-inclusive charge.
       + (/amount\s*due|balance\s*due|grand\s*total|total\s*(?:tender|due|charged?)/i.test(line) ? 6 : 0)
+      + (/project item|service charge item|business supply|misc line item/i.test(line) ? -10 : 0)
       + (/tax/i.test(line) ? -3 : 0)
       + (/subtotal/i.test(line) ? -4 : 0)
       + (/tip|gratuity/i.test(line) ? -2 : 0)
-      + (/\bchange\b/i.test(line) ? -3 : 0); // money returned to the customer, never the expense
+      + (/\bchange\b/i.test(line) ? -3 : 0);
 
-    for (const match of moneyMatches) {
-      const value = parseCurrency(match[1]);
-      if (value) candidates.push({ value, score, raw: line });
-    }
+    candidates.push({ value, score, raw: line });
   });
+
+  if (structured) {
+    const explicitTotal = candidates
+      .filter((candidate) => candidate.raw !== '[structured-total]' && candidate.score >= 10)
+      .sort((a, b) => b.score - a.score || Number(b.value) - Number(a.value))[0];
+
+    if (explicitTotal) {
+      const delta = Math.abs(Number(structured.value) - Number(explicitTotal.value));
+      if (delta <= 5) {
+        structured.score = explicitTotal.score - 1;
+      }
+    }
+  }
 
   if (!candidates.length) return '';
   candidates.sort((a, b) => b.score - a.score || Number(b.value) - Number(a.value));
   return candidates[0].value;
 }
 
-// These words head a *label/amount* line ("Receipt #: ...", "Tax 17.94",
+// These words head a label/amount line ("Receipt #: ...", "Tax 17.94",
 // "VISA **** 2542"), not a business name. We only reject when the keyword is
-// used as a label — i.e. followed by end-of-line or a non-letter (digit, #,
-// :, *, $). A keyword followed by another WORD is a real merchant name
-// ("Tax Helper CPA", "Receipt Test Store", "Order Up Kitchen") and is kept.
+// used as a label, i.e. followed by end-of-line or a non-letter.
 const MERCHANT_LABEL_WORDS = 'receipt|invoice|thank you|order|visa|mastercard|amex|discover|approved|terminal|server|cashier|table|guest|change|subtotal|tax|tip|gratuity|total|balance|payment|card|account|auth|date|time';
 const MERCHANT_LABEL_LINE = new RegExp(`^(?:${MERCHANT_LABEL_WORDS})\\b\\s*(?:$|[^a-zA-Z\\s])`, 'i');
 
@@ -228,38 +307,42 @@ function looksLikeMerchant(line) {
   return true;
 }
 
-// How much a header line reads like a real business name rather than an
-// address, a phone number, or OCR noise from a logo/background. Used to pick
-// the merchant among the top lines instead of blindly taking the first line
-// that passes looksLikeMerchant — on real photos the first line is often a
-// mangled logo/tagline while the real name sits a line or two below.
+// Prefer a clean alpha-heavy header line over addresses, phone numbers, or
+// OCR fragments when choosing the merchant name.
 function merchantNameScore(line, index) {
   const letters = (line.match(/[a-zA-Z]/g) || []).length;
   const digits = (line.match(/\d/g) || []).length;
   const alphaRatio = letters / Math.max(line.length, 1);
   const words = line.split(/\s+/).filter(Boolean);
-  // short tokens that aren't plain words (e.g. "=", "8", "x0") read as noise
-  const junkTokens = words.filter((w) => w.length <= 2 && /[^a-zA-Z]/.test(w)).length;
-  return alphaRatio * 6          // mostly-letters looks like a name
-    - digits * 1.5               // digits => address / phone / zip / amount
-    - junkTokens * 0.6           // stray OCR fragments
-    - (/[=_|~]/.test(line) ? 1 : 0) // separator / background artefacts
-    - index * 0.8;               // mild preference for lines near the top
+  const junkTokens = words.filter((word) => word.length <= 2 && /[^a-zA-Z]/.test(word)).length;
+
+  return alphaRatio * 6
+    - digits * 1.5
+    - junkTokens * 0.6
+    - (/[=_|~]/.test(line) ? 1 : 0)
+    - index * 0.8;
+}
+
+function normalizeMerchantName(line = '') {
+  return String(line)
+    .replace(/([a-zA-Z])\s*[.:;,]+\s*(?=[a-zA-Z])/g, '$1 ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function extractDescription(text) {
   const all = lines(text);
-  // Only the header region can hold the merchant; item lines further down
-  // must never win.
   const candidates = all.slice(0, 6)
     .map((line, index) => ({ line, index }))
     .filter(({ line }) => looksLikeMerchant(line));
+
   if (!candidates.length) {
     const fallback = all.find(looksLikeMerchant) || 'Receipt';
-    return fallback.slice(0, 120);
+    return normalizeMerchantName(fallback).slice(0, 120);
   }
+
   candidates.sort((a, b) => merchantNameScore(b.line, b.index) - merchantNameScore(a.line, a.index));
-  return candidates[0].line.slice(0, 120);
+  return normalizeMerchantName(candidates[0].line).slice(0, 120);
 }
 
 function parseReceiptText(text, sourceName = '') {
@@ -267,7 +350,7 @@ function parseReceiptText(text, sourceName = '') {
   const date = extractDate(cleaned);
   const amount = extractAmount(cleaned);
   const description = extractDescription(cleaned || sourceName);
-  const category = inferCategory(`${sourceName}\n${cleaned}\n${description}`);
+  const category = inferCategory({ sourceName, rawText: cleaned, description });
 
   return {
     date: date || '',

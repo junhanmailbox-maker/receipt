@@ -1,30 +1,42 @@
+const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const localtunnel = require('localtunnel');
 const qrcode = require('qrcode-terminal');
 const { startServer } = require('../src/server');
 
 let serverHandle = null;
 let cloudflaredProcess = null;
+let localTunnelHandle = null;
 
-const cloudflaredPath = path.join(__dirname, '..', 'tools', 'cloudflared');
+const cloudflaredCandidates = [
+  path.join(__dirname, '..', 'tools', 'cloudflared.exe'),
+  path.join(__dirname, '..', 'tools', 'cloudflared')
+];
 
-function printShareUrl(url) {
+function printShareUrl(url, provider) {
   console.log('');
   console.log('Mobile share URL');
   console.log(url);
   console.log('');
+  console.log(`Tunnel provider: ${provider}`);
+  console.log('');
   console.log('Open this on your phone, then install it:');
-  console.log('- iPhone: Share -> Add to Home Screen');
+  console.log('- iPhone: Safari -> Share -> Add to Home Screen');
   console.log('- Android: Install prompt or browser menu -> Install app');
   console.log('');
   console.log('QR code');
   qrcode.generate(url, { small: true });
 }
 
-async function startCloudflareTunnel(port) {
+function resolveCloudflaredPath() {
+  return cloudflaredCandidates.find((candidate) => fs.existsSync(candidate)) || null;
+}
+
+async function startCloudflareTunnel(port, binaryPath) {
   return new Promise((resolve, reject) => {
     const args = ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'];
-    cloudflaredProcess = spawn(cloudflaredPath, args, {
+    cloudflaredProcess = spawn(binaryPath, args, {
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
@@ -53,16 +65,57 @@ async function startCloudflareTunnel(port) {
   });
 }
 
+async function startLocalTunnel(port) {
+  localTunnelHandle = await localtunnel({
+    port,
+    host: 'https://localtunnel.me',
+    local_host: '127.0.0.1'
+  });
+
+  localTunnelHandle.on('error', (error) => {
+    console.error('[share-mobile] localtunnel error:', error);
+  });
+
+  return localTunnelHandle.url;
+}
+
+async function startPublicTunnel(port) {
+  const cloudflaredPath = resolveCloudflaredPath();
+
+  if (cloudflaredPath) {
+    try {
+      const url = await startCloudflareTunnel(port, cloudflaredPath);
+      return { url, provider: 'cloudflared' };
+    } catch (error) {
+      console.warn(`[share-mobile] cloudflared failed, falling back to localtunnel: ${error.message}`);
+    }
+  } else {
+    console.warn('[share-mobile] cloudflared binary not found, using localtunnel instead.');
+  }
+
+  const url = await startLocalTunnel(port);
+  return { url, provider: 'localtunnel' };
+}
+
 async function main() {
   serverHandle = await startServer({ port: 0, host: '127.0.0.1' });
-  const url = await startCloudflareTunnel(serverHandle.port);
-  printShareUrl(url);
+  const { url, provider } = await startPublicTunnel(serverHandle.port);
+  printShareUrl(url, provider);
 }
 
 async function cleanup() {
   if (cloudflaredProcess) {
     cloudflaredProcess.kill('SIGTERM');
     cloudflaredProcess = null;
+  }
+
+  if (localTunnelHandle) {
+    try {
+      localTunnelHandle.close();
+    } catch {
+      // Best-effort cleanup.
+    }
+    localTunnelHandle = null;
   }
 
   if (serverHandle?.server) {

@@ -48,6 +48,17 @@ How to test on mobile:
 - Use `Add to Home Screen`.
 - Launch it from the home screen like an app.
 
+For iPhone install readiness, run:
+```bash
+npm run audit:pwa
+```
+
+This checks:
+- manifest + iOS Home Screen meta tags
+- service worker route
+- root `apple-touch-icon.png` route
+- local install metadata needed for stable iPhone Home Screen launch
+
 This does not require App Store or Play Store release.
 
 ## Share a mobile test URL
@@ -59,8 +70,10 @@ npm run share:mobile
 
 What this does:
 - starts the local app server
-- creates a public temporary Cloudflare URL
+- creates a public temporary HTTPS URL
 - prints a QR code in the terminal
+
+If a bundled `cloudflared` binary is not present, the script falls back to `localtunnel`.
 
 Then:
 - open the URL on a phone
@@ -78,11 +91,31 @@ This repo already includes `render.yaml`, so the easiest path is:
 - push this project to GitHub
 - create a new Render Web Service from the repo
 - Render will use `render.yaml` automatically
+- keep the service on a paid instance type so it does not spin down on idle
 
 Important:
 - a fixed always-on URL requires an external hosting account
 - temporary tunnels are useful for testing, but they are not permanent
 - if you want the app to stay awake for teammates, use a paid always-on plan
+
+### Recommended Render setup
+- service type: `Web Service`
+- runtime: `node`
+- instance type: `starter`
+- health check path: `/`
+- environment: `NODE_ENV=production`
+- Node version: `20`
+
+### Stable iPhone install flow
+1. Deploy the app to Render and wait for the first deploy to finish.
+2. Open the Render `https://...onrender.com` URL on an iPhone in Safari.
+3. Confirm the app loads cleanly and the PWA audit has already passed locally with `npm run audit:pwa`.
+4. In Safari, tap `Share -> Add to Home Screen`.
+5. Launch it from the home screen and confirm it opens in standalone mode.
+
+### Before going live
+- If you use Google Drive export, add the production Render URL to your Google OAuth redirect settings.
+- Keep using `npm run audit:pwa` before deploys when you change icons, manifest, or service worker behavior.
 
 ## Google Drive env
 Create `.env` with:

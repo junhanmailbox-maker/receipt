@@ -2,8 +2,12 @@
   "name": "Ducky Ledger",
   "short_name": "Ducky Ledger",
   "description": "Receipt parsing and cleanup tool for artist expenses.",
+  "lang": "en-US",
+  "id": "/",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#ffffff",
   "theme_color": "#ffcf33",
   "icons": [

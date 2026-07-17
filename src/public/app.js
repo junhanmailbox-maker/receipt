@@ -48,6 +48,7 @@ let selectedUploadFiles = [];
 const uploadPreviewUrls = new Map();
 let toastTimer = null;
 let toastActionHandler = null;
+const INSTALL_HINT_KEY = 'acorn-ios-install-hint-v1';
 let lastParseAction = null; // remembered so the user can retry the last parse
 let isProcessing = false;   // true while a parse request is in flight
 
@@ -271,6 +272,7 @@ async function init() {
 
   await restoreReceipts();
   renderSelectedFiles();
+  window.setTimeout(maybeShowIosInstallHint, 700);
 
   if (!profile) {
     showOnboarding(false);
@@ -364,6 +366,37 @@ function showToast(message, options = {}) {
       hideToast();
     }, duration);
   }
+}
+
+function isIosDevice() {
+  const ua = window.navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua)
+    || (ua.includes('Mac') && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+}
+
+function isIosSafari() {
+  const ua = window.navigator.userAgent || '';
+  return isIosDevice() && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua);
+}
+
+function isStandaloneApp() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function maybeShowIosInstallHint() {
+  if (!isIosSafari() || isStandaloneApp()) return;
+
+  try {
+    if (window.localStorage.getItem(INSTALL_HINT_KEY) === 'shown') return;
+    window.localStorage.setItem(INSTALL_HINT_KEY, 'shown');
+  } catch {
+    // If localStorage is unavailable, just show the hint once this session.
+  }
+
+  showToast('Install on iPhone: Safari -> Share -> Add to Home Screen', {
+    actionLabel: 'Dismiss',
+    duration: 5200
+  });
 }
 
 function promptNextCameraCapture() {
