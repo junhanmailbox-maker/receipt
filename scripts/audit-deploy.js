@@ -20,7 +20,7 @@ async function main() {
   const renderYaml = loadRenderYaml();
 
   const renderChecks = [
-    ['render plan is starter', /plan:\s*starter/i.test(renderYaml)],
+    ['render plan is free or starter', /plan:\s*(free|starter)/i.test(renderYaml)],
     ['render health check uses /healthz', /healthCheckPath:\s*\/healthz/i.test(renderYaml)],
     ['render sets NODE_ENV production', /key:\s*NODE_ENV[\s\S]*?value:\s*production/i.test(renderYaml)],
     ['render sets shutdown delay', /maxShutdownDelaySeconds:\s*\d+/i.test(renderYaml)]

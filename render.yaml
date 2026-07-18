@@ -2,9 +2,9 @@ services:
   - type: web
     name: acorn-ledger
     runtime: node
-    plan: starter
+    plan: free
     autoDeploy: true
-    buildCommand: npm install
+    buildCommand: npm ci --omit=dev --no-audit --no-fund
     startCommand: npm start
     healthCheckPath: /healthz
     maxShutdownDelaySeconds: 60
