@@ -15,6 +15,7 @@
     "share:mobile": "node scripts/share-mobile.js",
     "analyze:batch": "node scripts/analyze-batch-results.js",
     "audit:pwa": "node scripts/audit-pwa.js",
+    "audit:deploy": "node scripts/audit-deploy.js",
     "build:mac": "electron-builder --mac dmg zip --universal --publish never",
     "build:win": "electron-builder --win nsis portable --x64 --publish never",
     "build:win:arm64": "electron-builder --win nsis portable --arm64 --publish never",

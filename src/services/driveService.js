@@ -6,19 +6,21 @@ const { Readable } = require('stream');
 // In-app OAuth (user account) — files land in YOUR own Google Drive, so this
 // works with a personal Gmail account. The user connects by clicking the Drive
 // button once (a Google login popup); the refresh token is stored server-side.
-const CRED_DIR = path.join(__dirname, '..', '..', 'credentials');
+const CRED_DIR = process.env.CREDENTIALS_DIR
+  ? path.resolve(process.env.CREDENTIALS_DIR)
+  : path.join(__dirname, '..', '..', 'credentials');
 const CLIENT_PATH = path.join(CRED_DIR, 'oauth-client.json');   // downloaded from Google Cloud Console
 const TOKEN_PATH = path.join(CRED_DIR, 'drive-token.json');     // written after the user connects
 const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
 
 function loadClientConfig() {
   if (!fs.existsSync(CLIENT_PATH)) {
-    throw new Error('Google Drive is not set up yet. Add credentials/oauth-client.json (OAuth client, type "Web application").');
+    throw new Error(`Google Drive is not set up yet. Add oauth-client.json to ${CRED_DIR} (OAuth client, type "Web application").`);
   }
   const json = JSON.parse(fs.readFileSync(CLIENT_PATH, 'utf8'));
   const c = json.web || json.installed;
   if (!c || !c.client_id || !c.client_secret) {
-    throw new Error('credentials/oauth-client.json is not a valid OAuth client file.');
+    throw new Error(`${CLIENT_PATH} is not a valid OAuth client file.`);
   }
   return { clientId: c.client_id, clientSecret: c.client_secret };
 }

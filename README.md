@@ -11,12 +11,13 @@ Mobile-first receipt intake web app for K-pop artist business expenses.
 - Category is restricted to `category-list.json` values.
 - Exports to Excel.
 - Shares generated Excel through the browser share sheet when supported.
-- Uploads Excel to Google Drive when env vars are configured.
+- Uploads Excel to Google Drive when OAuth credentials are configured.
 
 ## Run
 ```bash
 npm install
 npm test
+npm run audit:deploy
 npm start
 ```
 
@@ -51,6 +52,7 @@ How to test on mobile:
 For iPhone install readiness, run:
 ```bash
 npm run audit:pwa
+npm run audit:deploy
 ```
 
 This checks:
@@ -58,6 +60,7 @@ This checks:
 - service worker route
 - root `apple-touch-icon.png` route
 - local install metadata needed for stable iPhone Home Screen launch
+- Render health check + deploy settings sanity check
 
 This does not require App Store or Play Store release.
 
@@ -102,29 +105,55 @@ Important:
 - service type: `Web Service`
 - runtime: `node`
 - instance type: `starter`
-- health check path: `/`
+- health check path: `/healthz`
 - environment: `NODE_ENV=production`
 - Node version: `20`
+- shutdown delay: `60` seconds
+
+Detailed checklist:
+- see [DEPLOY_RENDER.md](./DEPLOY_RENDER.md)
 
 ### Stable iPhone install flow
 1. Deploy the app to Render and wait for the first deploy to finish.
-2. Open the Render `https://...onrender.com` URL on an iPhone in Safari.
-3. Confirm the app loads cleanly and the PWA audit has already passed locally with `npm run audit:pwa`.
-4. In Safari, tap `Share -> Add to Home Screen`.
-5. Launch it from the home screen and confirm it opens in standalone mode.
+2. Confirm `https://...onrender.com/healthz` returns JSON with `"ok": true`.
+3. Open the Render `https://...onrender.com` URL on an iPhone in Safari.
+4. Confirm the app loads cleanly and the PWA audit has already passed locally with `npm run audit:pwa`.
+5. Confirm deploy audit has passed locally with `npm run audit:deploy`.
+6. In Safari, tap `Share -> Add to Home Screen`.
+7. Launch it from the home screen and confirm it opens in standalone mode.
 
 ### Before going live
 - If you use Google Drive export, add the production Render URL to your Google OAuth redirect settings.
+- If you use Google Drive export on Render, store OAuth files on a persistent disk and set `CREDENTIALS_DIR`.
 - Keep using `npm run audit:pwa` before deploys when you change icons, manifest, or service worker behavior.
+- Keep using `npm run audit:deploy` before deploys when you change Render or server health behavior.
 
-## Google Drive env
-Create `.env` with:
+## Runtime env
+Use `.env.example` as the starting point for local setup.
+
+Local example:
 ```bash
 PORT=3000
-GOOGLE_CLIENT_EMAIL=your-service-account@project.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+HOST=0.0.0.0
+OCR_INIT_TIMEOUT_MS=30000
+OCR_PREPROCESS_TIMEOUT_MS=15000
+OCR_RECOGNIZE_TIMEOUT_MS=25000
 GOOGLE_DRIVE_FOLDER_ID=your-folder-id
 ```
+
+## Google Drive setup
+Google Drive upload in this app uses OAuth client files, not a service-account private key.
+
+Expected files:
+- `credentials/oauth-client.json`
+- `credentials/drive-token.json`
+
+Optional override:
+```bash
+CREDENTIALS_DIR=/absolute/path/to/credentials
+```
+
+On Render, if Drive upload should survive restarts and redeploys, mount a persistent disk and point `CREDENTIALS_DIR` to that disk-backed folder.
 
 ## Notes
 - TXT files are treated as pre-OCR text.

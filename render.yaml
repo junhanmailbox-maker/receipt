@@ -6,7 +6,8 @@ services:
     autoDeploy: true
     buildCommand: npm install
     startCommand: npm start
-    healthCheckPath: /
+    healthCheckPath: /healthz
+    maxShutdownDelaySeconds: 60
     envVars:
       - key: NODE_ENV
         value: production

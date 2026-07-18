@@ -25,6 +25,7 @@ tools/
 # Secrets — never commit
 .env
 .env.*
+!.env.example
 credentials/
 
 # Logs

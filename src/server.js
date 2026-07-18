@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const apiRouter = require('./routes/api');
+const packageJson = require('../package.json');
 
 function createApp() {
   const app = express();
@@ -10,6 +11,16 @@ function createApp() {
   // Render terminates TLS at the edge and forwards requests to the app over
   // HTTP. Trust the proxy so req.protocol reflects the original HTTPS request.
   app.set('trust proxy', 1);
+
+  app.get('/healthz', (req, res) => {
+    res.json({
+      ok: true,
+      service: 'acorn-ledger',
+      version: packageJson.version,
+      uptimeSec: Math.round(process.uptime()),
+      now: new Date().toISOString()
+    });
+  });
 
   app.use('/api', apiRouter);
   // iOS also looks for a root apple-touch-icon when adding a web app to the
