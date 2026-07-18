@@ -511,6 +511,21 @@ function describeStage(stage) {
   }
 }
 
+function describeErrorMessage(row) {
+  const detail = String((row && row.error) || '').toLowerCase();
+
+  if (row && row.stage === 'ocr') {
+    if (detail.includes('timed out')) {
+      return 'OCR processing timed out. The image may be fine, but the server is currently slow or busy. Please retry one receipt at a time.';
+    }
+    if (detail.includes('failed to start') || detail.includes('missing ocr language data')) {
+      return 'The OCR engine could not start yet. The server may have just woken up or is still initializing. Please retry in 30 to 60 seconds.';
+    }
+  }
+
+  return describeStage(row && row.stage);
+}
+
 function buildErrorCard(row, index) {
   const receiptNumber = String(index + 1).padStart(2, '0');
   return `
@@ -522,7 +537,7 @@ function buildErrorCard(row, index) {
         </div>
         <span class="status-badge error" data-role="status">Error</span>
       </div>
-      <p class="receipt-error-copy">${escapeHtml(describeStage(row.stage))}</p>
+      <p class="receipt-error-copy">${escapeHtml(describeErrorMessage(row))}</p>
       ${row.error ? `<pre class="receipt-error-detail">${escapeHtml(row.error)}</pre>` : ''}
       <button class="secondary-btn receipt-retry-btn" type="button" data-retry-parse>다시 시도</button>
       <button class="secondary-btn receipt-delete-btn" type="button" data-delete-id="${escapeHtml(row.id || '')}">Remove</button>

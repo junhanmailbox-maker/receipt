@@ -11,12 +11,12 @@ const preprocessDir = ensureDir(path.join(os.tmpdir(), 'acorn-ledger', 'ocr-prep
 
 let workerPromise = null;
 
-// --- Hardening: timeouts + single-flight queue ------------------------------
-// A corrupt or huge image must never hang a request forever. Each stage is
-// bounded; all limits are overridable via env for per-deployment tuning.
-const OCR_INIT_TIMEOUT_MS = Number(process.env.OCR_INIT_TIMEOUT_MS) || 30000;
-const OCR_PREPROCESS_TIMEOUT_MS = Number(process.env.OCR_PREPROCESS_TIMEOUT_MS) || 15000;
-const OCR_RECOGNIZE_TIMEOUT_MS = Number(process.env.OCR_RECOGNIZE_TIMEOUT_MS) || 25000;
+// Bound each stage so one bad file or a slow shared host does not hang forever.
+const OCR_INIT_TIMEOUT_MS = Number(process.env.OCR_INIT_TIMEOUT_MS) || 45000;
+const OCR_PREPROCESS_TIMEOUT_MS = Number(process.env.OCR_PREPROCESS_TIMEOUT_MS) || 25000;
+const OCR_RECOGNIZE_TIMEOUT_MS = Number(process.env.OCR_RECOGNIZE_TIMEOUT_MS) || 45000;
+const OCR_EARLY_EXIT_SCORE = Number(process.env.OCR_EARLY_EXIT_SCORE) || 72;
+const OCR_EARLY_EXIT_TEXT_LENGTH = Number(process.env.OCR_EARLY_EXIT_TEXT_LENGTH) || 48;
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -26,8 +26,6 @@ function withTimeout(promise, ms, label) {
   return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
 }
 
-// Recycle the shared worker: a timed-out worker can be wedged, so drop the
-// reference and terminate in the background. Next getWorker() builds a fresh one.
 function resetWorker() {
   const current = workerPromise;
   workerPromise = null;
@@ -38,9 +36,7 @@ function resetWorker() {
   }
 }
 
-// Single-flight queue: there is ONE shared worker, so OCR runs one job at a
-// time. This also stops a burst of uploads from stacking CPU-heavy sharp
-// preprocessing on top of each other.
+// One shared worker, one OCR job at a time.
 let ocrChain = Promise.resolve();
 function enqueueOcr(task) {
   const run = ocrChain.then(task, task);
@@ -63,7 +59,7 @@ function getWorker() {
       OCR_INIT_TIMEOUT_MS,
       'OCR worker init'
     ).catch((error) => {
-      workerPromise = null; // let the next request retry a fresh init
+      workerPromise = null;
       throw error;
     });
   }
@@ -124,32 +120,64 @@ async function createPreprocessedVariants(filePath) {
   return [enhancedPath, contrastPath];
 }
 
+function shouldEarlyExit(result) {
+  return result.score >= OCR_EARLY_EXIT_SCORE && result.text.trim().length >= OCR_EARLY_EXIT_TEXT_LENGTH;
+}
+
 async function recognizeBestText(worker, candidates) {
   const results = [];
+  let currentWorker = worker;
+  let firstError = null;
 
   for (const candidate of candidates) {
     let result;
     try {
       result = await withTimeout(
-        worker.recognize(candidate.path),
+        currentWorker.recognize(candidate.path),
         OCR_RECOGNIZE_TIMEOUT_MS,
         `OCR recognize (${candidate.label})`
       );
     } catch (error) {
-      resetWorker(); // a timed-out worker may be wedged — recycle before it poisons later requests
-      throw error;
+      if (!firstError) firstError = error;
+
+      // On small free hosts, a slow fallback variant can time out after an
+      // earlier variant already produced usable OCR. Keep the best successful
+      // result instead of failing the entire receipt.
+      if (results.length) {
+        break;
+      }
+
+      resetWorker();
+      try {
+        currentWorker = await getWorker();
+      } catch {
+        throw error;
+      }
+      continue;
     }
-    results.push({
+
+    const recognized = {
       label: candidate.label,
       path: candidate.path,
       text: result.data.text || '',
       confidence: result.data.confidence || 0,
       score: scoreOcrResult(result.data)
-    });
+    };
+
+    results.push(recognized);
+
+    // A strong enough result does not need slower fallback passes.
+    if (shouldEarlyExit(recognized)) {
+      break;
+    }
+  }
+
+  if (!results.length) {
+    throw firstError || new Error('OCR failed.');
   }
 
   results.sort((a, b) => b.score - a.score || b.confidence - a.confidence || b.text.length - a.text.length);
-  return results[0]?.text || '';
+  return results[0].text || '';
 }
 
 async function runOcr(filePath) {
@@ -166,6 +194,7 @@ async function runOcr(filePath) {
     OCR_PREPROCESS_TIMEOUT_MS,
     'OCR image preprocessing'
   );
+
   const candidates = [
     { label: 'original', path: filePath },
     ...generatedVariants.map((variantPath, index) => ({
@@ -189,7 +218,6 @@ async function runOcr(filePath) {
   }
 }
 
-// Public entry point — serialized through the single-flight queue.
 function ocrFile(filePath) {
   return enqueueOcr(() => runOcr(filePath));
 }
