@@ -3,7 +3,7 @@
 // The ONLY thing you bump on a release is CACHE_VERSION. Everything else
 // (which files are fresh, when old caches die) follows from it. This removes
 // the old footgun where ?v= query strings had to be hand-synced in 3 places.
-const CACHE_VERSION = 'v32-2026-07-17';
+const CACHE_VERSION = 'v33-2026-07-18';
 const CACHE_NAME = `acorn-ledger-${CACHE_VERSION}`;
 
 // App shell precached for offline. Bare paths (no ?v=) — versioning is handled
@@ -13,11 +13,26 @@ const PRECACHE_URLS = [
   '/index.html',
   '/styles.css',
   '/app.js',
+  '/browser-ocr.js',
+  '/receipt-parser.js',
   '/storage.js',
   '/presets.js',
   '/profile.js',
   '/hero-eye.js',
   '/quack-loader.js',
+  '/data/category-list.json',
+  '/data/business-purposes.json',
+  '/vendor/tesseract/tesseract.min.js',
+  '/vendor/tesseract/worker.min.js',
+  '/vendor/tesseract-core/tesseract-core.wasm.js',
+  '/vendor/tesseract-core/tesseract-core-simd.wasm.js',
+  '/vendor/tesseract-core/tesseract-core-lstm.wasm.js',
+  '/vendor/tesseract-core/tesseract-core-simd-lstm.wasm.js',
+  '/vendor/tesseract-core/tesseract-core.wasm',
+  '/vendor/tesseract-core/tesseract-core-simd.wasm',
+  '/vendor/tesseract-core/tesseract-core-lstm.wasm',
+  '/vendor/tesseract-core/tesseract-core-simd-lstm.wasm',
+  '/tessdata/eng.traineddata.gz',
   '/assets/loading.webp',
   '/assets/upload-duck-cloud.png',
   '/assets/fab-camera.png',

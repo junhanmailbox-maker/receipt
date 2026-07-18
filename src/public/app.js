@@ -61,6 +61,8 @@ let masterCategories = [];   // original category order (reordering derives from
 let selectedPreset = null;   // currently highlighted preset during onboarding
 let carouselIndex = 0;       // centered card in the onboarding carousel
 let activeProfilePreset = null; // the saved profile's preset (drives purpose overrides)
+const browserOcr = window.AcornBrowserOCR || null;
+const receiptParser = window.AcornReceiptParser || null;
 
 // Lightweight stage logging so failures are traceable in the browser console.
 function log(stage, ...args) {
@@ -238,7 +240,7 @@ async function safeParseJsonResponse(response, fallbackError = '서버 응답을
 
 async function init() {
   try {
-    const response = await fetch('/api/categories');
+    const response = await fetch('/data/category-list.json');
     categories = await safeParseJsonResponse(response, '카테고리를 불러오지 못했어요.');
     log('init', `loaded ${categories.length} categories`);
   } catch (error) {
@@ -254,7 +256,7 @@ async function init() {
   // Business-purpose defaults are non-fatal: without them autofill is skipped,
   // but the server still fills a default on export.
   try {
-    const purposeRes = await fetch('/api/business-purposes');
+    const purposeRes = await fetch('/data/business-purposes.json');
     businessPurposes = await safeParseJsonResponse(purposeRes, '기본 사업 목적 문구를 불러오지 못했어요.');
     log('init', `loaded ${Object.keys(businessPurposes).length} business purposes`);
   } catch (error) {
@@ -272,6 +274,10 @@ async function init() {
 
   await restoreReceipts();
   renderSelectedFiles();
+  window.setTimeout(() => {
+    if (!browserOcr || typeof browserOcr.isSupported !== 'function' || !browserOcr.isSupported()) return;
+    browserOcr.warmup().catch((error) => logError('browser-ocr:warmup', error));
+  }, 1200);
   window.setTimeout(maybeShowIosInstallHint, 700);
 
   if (!profile) {
@@ -482,6 +488,282 @@ async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
   }
 }
 
+function isImageFile(file) {
+  return Boolean(
+    file
+    && (String(file.type || '').startsWith('image/')
+      || /\.(png|jpe?g|webp|bmp|gif|heic|heif)$/i.test(String(file.name || '')))
+  );
+}
+
+function isTextFile(file) {
+  return Boolean(
+    file
+    && (String(file.type || '').startsWith('text/')
+      || /\.txt$/i.test(String(file.name || '')))
+  );
+}
+
+function supportsLocalHybridOcr() {
+  return Boolean(
+    browserOcr
+    && receiptParser
+    && typeof browserOcr.isSupported === 'function'
+    && browserOcr.isSupported()
+    && typeof browserOcr.recognizeFile === 'function'
+    && typeof receiptParser.parseReceiptText === 'function'
+  );
+}
+
+function isOnline() {
+  return window.navigator.onLine !== false;
+}
+
+function scoreParsedRow(row) {
+  if (!row || row.ok === false) return -1000;
+
+  let score = 0;
+  if (String(row.description || '').trim()) score += 3;
+  if (String(row.amount || '').trim()) score += 3;
+  if (String(row.date || '').trim()) score += 3;
+  if (String(row.category || '').trim() && row.category !== 'Uncategorized') score += 2;
+  if (String(row.rawText || '').trim().length >= 40) score += 2;
+  if (String(row.rawText || '').split('\n').map((line) => line.trim()).filter(Boolean).length >= 4) score += 1;
+  score += Math.min(4, Math.floor(Number(row._ocrScore || 0) / 20));
+
+  return score;
+}
+
+function mergeParsedRows(primary, secondary) {
+  return {
+    ...primary,
+    sourceName: primary.sourceName || secondary.sourceName || '',
+    rawText: primary.rawText || secondary.rawText || '',
+    thumbnail: primary.thumbnail || secondary.thumbnail || null,
+    _ocrScore: Math.max(Number(primary._ocrScore || 0), Number(secondary._ocrScore || 0))
+  };
+}
+
+function chooseHybridResult(localRow, serverRow) {
+  if (!localRow || localRow.ok === false) return serverRow;
+  if (!serverRow || serverRow.ok === false) return localRow;
+
+  const localScore = scoreParsedRow(localRow);
+  const serverScore = scoreParsedRow(serverRow);
+  const preferServer = serverScore > localScore + 1
+    || (!localRow.amount && !!serverRow.amount)
+    || (!localRow.date && !!serverRow.date)
+    || (!localRow.description && !!serverRow.description)
+    || ((localRow.category === 'Uncategorized' || !localRow.category)
+      && serverRow.category
+      && serverRow.category !== 'Uncategorized');
+
+  return preferServer
+    ? mergeParsedRows(serverRow, localRow)
+    : mergeParsedRows(localRow, serverRow);
+}
+
+function shouldUseServerRefine(localRow, file) {
+  if (!isOnline() || isTextFile(file)) return false;
+  if (!localRow || localRow.ok === false) return true;
+  if (!localRow.amount || !localRow.date || !localRow.description) return true;
+  if (!localRow.category || localRow.category === 'Uncategorized') return true;
+  return Number(localRow._ocrScore || 0) < 72;
+}
+
+async function parseFileLocally(file) {
+  if (isTextFile(file)) {
+    const text = await file.text();
+    const parsed = receiptParser.parseReceiptText(text, file.name);
+    return {
+      ok: true,
+      ...parsed,
+      thumbnail: null,
+      _ocrScore: 100
+    };
+  }
+
+  if (!supportsLocalHybridOcr() || !isImageFile(file)) {
+    return null;
+  }
+
+  const ocr = await browserOcr.recognizeFile(file);
+  const parsed = receiptParser.parseReceiptText(ocr.text, file.name);
+
+  return {
+    ok: true,
+    ...parsed,
+    thumbnail: ocr.thumbnail || null,
+    _ocrScore: ocr.score || 0
+  };
+}
+
+async function parseFileViaServer(file) {
+  const formData = new FormData();
+  formData.append('receipts', file);
+
+  let response;
+  try {
+    response = await fetch('/api/parse-files', { method: 'POST', body: formData });
+  } catch (networkError) {
+    return {
+      ok: false,
+      stage: 'network',
+      error: networkError.message || 'Network request failed.',
+      sourceName: file.name
+    };
+  }
+
+  const data = await safeParseJsonResponse(response, 'The server could not finish reading this receipt.');
+  if (!response.ok) {
+    return {
+      ok: false,
+      stage: 'network',
+      error: data.error || `HTTP ${response.status}`,
+      sourceName: file.name
+    };
+  }
+
+  const first = Array.isArray(data.results) ? data.results[0] : null;
+  if (!first) {
+    return {
+      ok: false,
+      stage: 'parse',
+      error: 'The server returned no parsed result.',
+      sourceName: file.name
+    };
+  }
+
+  return first.ok === false
+    ? { ...first, sourceName: first.sourceName || file.name }
+    : { ...first, ok: true, _ocrScore: Number(first._ocrScore || 0) };
+}
+
+function buildCombinedError(file, localRow, serverRow) {
+  const detail = [localRow && localRow.error, serverRow && serverRow.error].filter(Boolean).join(' | ');
+  return {
+    ok: false,
+    stage: (serverRow && serverRow.stage) || (localRow && localRow.stage) || 'ocr',
+    error: detail || 'The receipt could not be read in either local or server OCR mode.',
+    sourceName: file.name
+  };
+}
+
+async function processHybridFile(file) {
+  let localRow = null;
+  let serverRow = null;
+
+  if ((receiptParser && typeof receiptParser.parseReceiptText === 'function' && isTextFile(file))
+    || (supportsLocalHybridOcr() && isImageFile(file))) {
+    try {
+      localRow = await parseFileLocally(file);
+      if (localRow) {
+        log('parse-local', `${file.name} score=${localRow._ocrScore || 0}`);
+      }
+    } catch (error) {
+      logError('parse-local', error);
+      localRow = {
+        ok: false,
+        stage: isTextFile(file) ? 'read' : 'ocr',
+        error: error.message || 'Local OCR failed.',
+        sourceName: file.name
+      };
+    }
+  }
+
+  if (shouldUseServerRefine(localRow, file)) {
+    serverRow = await parseFileViaServer(file);
+    if (serverRow && serverRow.ok === false) {
+      logError('parse-server', serverRow.error);
+    }
+  }
+
+  if (localRow && localRow.ok !== false) {
+    return chooseHybridResult(localRow, serverRow);
+  }
+
+  if (serverRow && serverRow.ok !== false) {
+    return serverRow;
+  }
+
+  if (localRow || serverRow) {
+    return buildCombinedError(file, localRow, serverRow);
+  }
+
+  if (!isOnline()) {
+    return {
+      ok: false,
+      stage: 'network',
+      error: 'Offline mode is active, but local OCR is not available on this device yet.',
+      sourceName: file.name
+    };
+  }
+
+  return parseFileViaServer(file);
+}
+
+async function parseReceiptFiles(fileList, loadingMessage, options = {}) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  const { append = false, source = 'files' } = options;
+
+  if (!files.length) return false;
+
+  lastParseAction = { type: 'files', files, loadingMessage, options };
+
+  if (source === 'camera') {
+    cameraFab.classList.add('is-busy');
+    showToast('?곸닔利??쎈뒗 以?..', { persistent: true });
+  }
+
+  showLoading(loadingMessage);
+  isProcessing = true;
+  updateUIState();
+  log('parse-files', `processing ${files.length} file(s)`);
+
+  try {
+    const parsedResults = [];
+
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      showLoading(`${loadingMessage} (${index + 1}/${files.length})`);
+      parsedResults.push(await processHybridFile(file));
+    }
+
+    const nextRows = prepareParsedRows(parsedResults);
+    rows = append ? [...rows, ...nextRows] : nextRows;
+    renderRows();
+    persistAllRows();
+
+    if (previewCard) {
+      requestAnimationFrame(() => previewCard.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    }
+
+    const failed = nextRows.filter((row) => row._error).length;
+    log('parse-files', `done -> ${nextRows.length - failed} ok, ${failed} failed`);
+    if (failed > 0) {
+      showToast(`${failed}嫄댁쓣 ?쎌? 紐삵뻽?댁슂. ?ㅽ뙣??移대뱶??'?ㅼ떆 ?쒕룄'瑜??뚮윭 二쇱꽭??`, { duration: 3600 });
+    } else if (source === 'camera') {
+      promptNextCameraCapture();
+    }
+    return true;
+  } catch (error) {
+    logError('parse-files', error);
+    showToast(error.message || '?곸닔利앹쓣 ?쎌? 紐삵뻽?댁슂.', {
+      actionLabel: '?ㅼ떆 ?쒕룄',
+      persistent: true,
+      onAction: () => retryLastParse()
+    });
+    return false;
+  } finally {
+    if (source === 'camera') {
+      cameraFab.classList.remove('is-busy');
+    }
+    isProcessing = false;
+    hideLoading();
+    updateUIState();
+  }
+}
+
 function buildCategoryOptions(selected) {
   return categories.map((item) => {
     const isSelected = item.value === selected ? 'selected' : '';
@@ -652,6 +934,10 @@ function getPreviewForSource(sourceName) {
   return file ? uploadPreviewUrls.get(file) || '' : '';
 }
 
+function getPreviewForRow(row) {
+  return getPreviewForSource(row && row.sourceName) || (row && row.thumbnail) || '';
+}
+
 function toggleHidden(el, hide) {
   if (el) el.classList.toggle('hidden', hide);
 }
@@ -800,7 +1086,7 @@ function renderRows() {
     }
     const status = getReceiptStatus(row);
     const receiptNumber = String(index + 1).padStart(2, '0');
-    const previewUrl = getPreviewForSource(row.sourceName);
+    const previewUrl = getPreviewForRow(row);
     const missingDate = isMissingValue(row.date);
     const missingAmount = isMissingValue(row.amount);
 

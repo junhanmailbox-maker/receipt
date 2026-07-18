@@ -2,11 +2,15 @@ require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const apiRouter = require('./routes/api');
+const { getTessdataPath } = require('./config/appPaths');
 const packageJson = require('../package.json');
 
 function createApp() {
   const app = express();
   const publicDir = path.join(__dirname, 'public');
+  const dataDir = path.join(__dirname, 'data');
+  const tesseractDistDir = path.join(__dirname, '..', 'node_modules', 'tesseract.js', 'dist');
+  const tesseractCoreDir = path.join(__dirname, '..', 'node_modules', 'tesseract.js-core');
 
   // Render terminates TLS at the edge and forwards requests to the app over
   // HTTP. Trust the proxy so req.protocol reflects the original HTTPS request.
@@ -29,6 +33,11 @@ function createApp() {
     res.sendFile(path.join(publicDir, 'assets', 'apple-touch-icon.png'));
   });
 
+  const strictStatic = { fallthrough: false };
+  app.use('/data', express.static(dataDir, strictStatic));
+  app.use('/tessdata', express.static(getTessdataPath(), strictStatic));
+  app.use('/vendor/tesseract', express.static(tesseractDistDir, strictStatic));
+  app.use('/vendor/tesseract-core', express.static(tesseractCoreDir, strictStatic));
   app.use(express.static(publicDir));
 
   app.get('*', (req, res) => {
